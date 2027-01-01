@@ -14,6 +14,7 @@ class TemplatePlugin:
     allowed_domains = ("example.com", "accounts.example.com")
     min_interval_s = 2.0
     public_paths: tuple[str, ...] = ()
+    login_url = "https://example.com/login"
 
     def passive_logged_in(self, *, final_url: str, html: str) -> LoginState:
         raise NotImplementedError

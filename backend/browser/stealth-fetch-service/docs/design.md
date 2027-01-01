@@ -1,6 +1,6 @@
 # 设计
 
-需求见 [requirements.md](requirements.md)。配置、部署和用法见 [README.md](../README.md)。当前代码是可导入骨架：HTTP、队列、会话和假驱动可跑；`PatchrightDriver` 仍是 stub。
+需求见 [requirements.md](requirements.md)。配置、部署和用法见 [README.md](../README.md)。当前代码已接上 `PatchrightDriver`、插件自动加载，以及 CLI 的 `login` / `selftest`。单元测试仍用 FakeDriver。
 
 ## 1. 目标与非目标
 
@@ -73,7 +73,7 @@ backend/browser/stealth-fetch-service/
     models.py               # 请求、结果、会话、作业、登录态、挑战结果
     errors.py               # 两层错误码
     config.py               # YAML 配置
-    driver.py               # BrowserDriver、FakeDriver、PatchrightDriver stub
+    driver.py               # BrowserDriver、FakeDriver、PatchrightDriver
     cloudflare.py           # 结构信号检测与复检
     session.py              # SQLite 会话、profile 锁、常驻浏览器
     plugins.py              # 插件协议、ask_human、站点绑定
@@ -86,9 +86,10 @@ backend/browser/stealth-fetch-service/
     _template.py            # 新插件模板
     sample_site.py          # 测试用示例插件
   tests/test_skeleton.py    # FastAPI TestClient + FakeDriver
+  tests/test_real_selftest.py  # 需 STEALTH_FETCH_REAL=1
 ```
 
-当前 `create_app()` 默认装配 `FakeDriver` 和空的 `PluginRegistry`。测试会注入已注册插件的 `FetchService`。真插件加载和 `PatchrightDriver` 属于后续实现。
+`create_app()` 默认装配 `PatchrightDriver`，并从 `sites_dir` 加载插件。测试注入 FakeDriver 和手工注册的插件。`PatchrightDriver.launch` 只调用 `launch_persistent_context`，参数限于 `channel`、`executable_path`、`headless=False`、`no_viewport=True`，以及可选 `proxy`。不设 viewport、UA 或额外 stealth 参数。崩溃靠 context `close` / browser `disconnected` 与 `is_alive` 判断。
 
 ## 5. 关键数据模型
 
@@ -142,9 +143,9 @@ stateDiagram-v2
 - 未检测到挑战：`none`，继续取正文。
 - 点击并复检后挑战消失：`passed`。
 - 软失败：reload 后再走一轮。仍失败则为 `failed`，对外 `CHALLENGE_FAILED`。
-- 硬拦截：`blocked`，写入冷却，对外 `BLOCKED`。
+- 硬拦截：`blocked`，写入冷却，对外 `BLOCKED`。managed challenge 常见 `403` + `cf-mitigated: challenge`，这是可点击挑战，不是硬拦截。只有 `cf-mitigated: block`，或 403/503 且出现 1020、又没有挑战标记时，才判硬拦截。
 
-检测用结构信号：`cf-mitigated` 响应头、`_cf_chl_opt` / `challenge-platform` 脚本、`challenges.cloudflare.com` iframe、带挑战标记的 403/503、URL 中的 `__cf_chl_rt_tk`。widget 与 interstitial 分开标记。
+检测用结构信号：`cf-mitigated` 响应头、`_cf_chl_opt` / `challenge-platform` 脚本、`challenges.cloudflare.com` iframe、带挑战标记的 403/503、URL 中的 `__cf_chl_rt_tk`。widget 与 interstitial 分开标记。找到框后默认等约 5s 再点；iframe 最多等约 12s；点击后最多约 25s 内复检。点击点为框左边 +30px、垂直居中，鼠标沿二次 Bézier 走 18–28 步。
 
 ## 7. API 与错误模型
 
@@ -208,4 +209,4 @@ GET  /healthz
 - 失败截图只留在内存，不落盘。
 - 常驻 Chrome 跨自动升级后的协议不匹配，尚未做版本检测和 recycle。
 - fetch 合同只覆盖打开一页。页内点击、翻页以后再加。
-- `PatchrightDriver`、插件自动加载、CLI 的真浏览器登录和 selftest 仍是骨架。
+- 真浏览器通过率、重启后 clearance、人工输入端到端和崩溃恢复，仍待所有者 Mac 实测。

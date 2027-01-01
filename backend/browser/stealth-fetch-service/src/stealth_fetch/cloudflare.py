@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from stealth_fetch.driver import BrowserDriver
 from stealth_fetch.models import (
@@ -39,14 +40,11 @@ class CloudflareChallenge:
         status = nav.status if nav else None
         mitigated = headers.get("cf-mitigated", "").lower()
         structural = any(marker in html or marker in url for marker in STRUCTURAL_MARKERS)
-        challenge_frame = None
-        for frame in await driver.frames(page):
-            if TURNSTILE_HOST in frame.url and frame.bbox is not None:
-                if turnstile_click_point(frame.bbox, self.profile) is not None:
-                    challenge_frame = frame
-                    break
-        blocked = status in {403, 503} and (structural or mitigated == "block" or "error 1020" in html.lower())
-        if blocked or mitigated == "block":
+        challenge_frame = await self._turnstile_frame(driver, page)
+        blocked = mitigated == "block" or (
+            status in {403, 503} and "error 1020" in html.lower() and not structural and mitigated != "challenge"
+        )
+        if blocked:
             return ChallengeDetection(kind="hard_block")
         if challenge_frame is not None:
             kind = "widget" if _looks_like_content(html) else "interstitial"
@@ -64,18 +62,52 @@ class CloudflareChallenge:
     ) -> ChallengeResult:
         if detection.kind == "hard_block":
             return ChallengeResult.BLOCKED
-        if detection.bbox is not None:
-            point = turnstile_click_point(detection.bbox, self.profile)
+        started = time.monotonic()
+        current = detection
+        if current.bbox is None:
+            current = await self._wait_for_box(driver, page, current)
+        if current.kind == "hard_block":
+            return ChallengeResult.BLOCKED
+        if current.bbox is not None:
+            if self.profile.wait_before_s > 0:
+                await asyncio.sleep(self.profile.wait_before_s)
+            point = turnstile_click_point(current.bbox, self.profile)
             if point is None:
                 return ChallengeResult.FAILED
             await driver.click_humanized(page, point, profile=self.profile)
-        await asyncio.sleep(0)  # 真驱动在此等待挑战脚本跑完
-        again = await self.detect(driver, page, None)
-        if again is None:
-            return ChallengeResult.PASSED
-        if again.kind == "hard_block":
-            return ChallengeResult.BLOCKED
-        return ChallengeResult.FAILED
+        deadline = started + self.profile.outcome_wait_s
+        while True:
+            again = await self.detect(driver, page, None)
+            if again is None:
+                return ChallengeResult.PASSED
+            if again.kind == "hard_block":
+                return ChallengeResult.BLOCKED
+            if time.monotonic() >= deadline:
+                return ChallengeResult.FAILED
+            await asyncio.sleep(self.profile.poll_s)
+
+    async def _wait_for_box(
+        self, driver: BrowserDriver, page: PageHandle, detection: ChallengeDetection
+    ) -> ChallengeDetection:
+        deadline = time.monotonic() + self.profile.iframe_wait_s
+        current = detection
+        while current.bbox is None and time.monotonic() < deadline:
+            await asyncio.sleep(self.profile.poll_s)
+            found = await self.detect(driver, page, None)
+            if found is None:
+                return ChallengeDetection(kind=detection.kind)
+            if found.kind == "hard_block":
+                return found
+            current = found
+        return current
+
+    async def _turnstile_frame(self, driver: BrowserDriver, page: PageHandle) -> object | None:
+        for frame in await driver.frames(page):
+            if TURNSTILE_HOST not in frame.url or frame.bbox is None:
+                continue
+            if turnstile_click_point(frame.bbox, self.profile) is not None:
+                return frame
+        return None
 
 
 def _looks_like_content(html: str) -> bool:

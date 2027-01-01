@@ -12,11 +12,11 @@
 
 ### 1. 真驱动与接入（本 PR 主工作）
 
-- [ ] `PatchrightDriver`：只 `launch_persistent_context`，headed，`no_viewport=True`，不改 UA，不加额外 stealth 参数
-- [ ] 已验证的 Turnstile 找框与拟人点击，接入 detect → click → wait → re-detect
-- [ ] 从 `sites/` 自动加载插件，跳过 `_` 开头文件，`site_id` 必须唯一
-- [ ] CLI `login <session_id>`：拿 profile 锁，headed 打开登录页，等用户按 Enter
-- [ ] CLI `selftest`：用真驱动跑 scrapingcourse 与 nopecha 挑战页，失败则非零退出
+- [x] `PatchrightDriver`：只 `launch_persistent_context`，headed，`no_viewport=True`，不改 UA，不加额外 stealth 参数
+- [x] 已验证的 Turnstile 找框与拟人点击，接入 detect → click → wait → re-detect
+- [x] 从 `sites/` 自动加载插件，跳过 `_` 开头文件，`site_id` 必须唯一
+- [x] CLI `login <session_id>`：拿 profile 锁，headed 打开登录页，等用户按 Enter
+- [x] CLI `selftest`：用真驱动跑 scrapingcourse 与 nopecha 挑战页，失败则非零退出
 
 完成标准：`pip install -e ".[dev]" && pytest` 通过；FakeDriver 单测仍过；autoload 与点击复检有单测；真浏览器 selftest 为可选，需 `STEALTH_FETCH_REAL=1`。
 

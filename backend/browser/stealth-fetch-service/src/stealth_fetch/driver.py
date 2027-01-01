@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from stealth_fetch.errors import ErrorCode, FetchError
 from stealth_fetch.models import (
@@ -153,49 +153,225 @@ class FakeDriver:
             raise BrowserCrash("chrome is not alive")
 
 
+async def human_move_click(mouse: Any, x: float, y: float, state: dict[str, Any], profile: ClickProfile) -> None:
+    import asyncio
+    import random
+
+    sx, sy = state.get("pos", (random.randint(200, 600), random.randint(200, 500)))
+    steps = random.randint(profile.bezier_steps_min, profile.bezier_steps_max)
+    jitter = profile.control_jitter_px
+    cx = (sx + x) / 2 + random.uniform(-jitter, jitter)
+    cy = (sy + y) / 2 + random.uniform(-jitter, jitter)
+    for i in range(1, steps + 1):
+        t = i / steps
+        px = (1 - t) ** 2 * sx + 2 * (1 - t) * t * cx + t ** 2 * x
+        py = (1 - t) ** 2 * sy + 2 * (1 - t) * t * cy + t ** 2 * y
+        await mouse.move(px, py)
+        await asyncio.sleep(random.uniform(profile.step_jitter_ms_min, profile.step_jitter_ms_max) / 1000)
+    await asyncio.sleep(random.uniform(profile.pre_press_ms_min, profile.pre_press_ms_max) / 1000)
+    await mouse.down()
+    await asyncio.sleep(random.uniform(profile.press_ms_min, profile.press_ms_max) / 1000)
+    await mouse.up()
+    state["pos"] = (x, y)
+
+
 class PatchrightDriver:
     """只通过 launch_persistent_context 启动。禁止 CLI 开调试端口后再 CDP attach。"""
 
     name = "patchright"
 
+    def __init__(self) -> None:
+        self._playwright: Any = None
+
     async def launch(self, spec: LaunchSpec) -> BrowserHandle:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        if not spec.headed or not spec.no_viewport:
+            raise FetchError(ErrorCode.INVALID_REQUEST, "headed + no_viewport required")
+        try:
+            from patchright.async_api import async_playwright
+        except ImportError as exc:
+            raise FetchError(ErrorCode.INTERNAL, "patchright is not installed") from exc
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        kwargs: dict[str, Any] = {
+            "channel": spec.channel or "chrome",
+            "headless": not spec.headed,
+            "no_viewport": True,
+        }
+        if spec.executable_path:
+            kwargs["executable_path"] = spec.executable_path
+        if spec.proxy:
+            kwargs["proxy"] = {"server": spec.proxy}
+        context = await self._playwright.chromium.launch_persistent_context(spec.user_data_dir, **kwargs)
+        runtime = {"context": context, "alive": True, "mouse": {}}
+        handle = BrowserHandle(session_id=spec.user_data_dir, driver_name=self.name, raw=runtime)
+
+        def _dead(*_args: object) -> None:
+            runtime["alive"] = False
+
+        context.on("close", _dead)
+        browser = context.browser
+        if browser is not None:
+            browser.on("disconnected", _dead)
+        return handle
 
     async def close(self, handle: BrowserHandle) -> None:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        runtime = handle.raw or {}
+        context = runtime.get("context")
+        runtime["alive"] = False
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:
+                pass
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None
 
     async def is_alive(self, handle: BrowserHandle) -> bool:
-        return False
+        runtime = handle.raw or {}
+        return bool(runtime.get("alive"))
 
     async def new_page(self, handle: BrowserHandle) -> PageHandle:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        self._ensure_alive(handle)
+        page = await handle.raw["context"].new_page()
+        return PageHandle(page_id=str(id(page)), raw={"page": page, "handle": handle})
 
     async def close_page(self, page: PageHandle) -> None:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw_page = (page.raw or {}).get("page")
+        if raw_page is None:
+            return
+        try:
+            await raw_page.close()
+        except Exception:
+            pass
 
     async def goto(self, page: PageHandle, url: str, timeout_s: float) -> NavigationInfo:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        try:
+            response = await raw.goto(url, timeout=timeout_s * 1000, wait_until="domcontentloaded")
+        except Exception as exc:
+            self._raise_driver_error(page, exc)
+        return self._nav(raw, response)
 
     async def reload(self, page: PageHandle, timeout_s: float) -> NavigationInfo:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        try:
+            response = await raw.reload(timeout=timeout_s * 1000, wait_until="domcontentloaded")
+        except Exception as exc:
+            self._raise_driver_error(page, exc)
+        return self._nav(raw, response)
 
     async def wait_for_selector(self, page: PageHandle, selector: str, timeout_s: float) -> None:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        try:
+            await raw.wait_for_selector(selector, timeout=timeout_s * 1000)
+        except Exception as exc:
+            self._raise_driver_error(page, exc, timeout=True)
 
     async def content(self, page: PageHandle) -> str:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        import asyncio
+
+        raw = self._page(page)
+        last_error: Exception | None = None
+        for _ in range(8):
+            try:
+                return await raw.content()
+            except Exception as exc:
+                last_error = exc
+                if "navigating" not in str(exc).lower():
+                    self._raise_driver_error(page, exc)
+                await asyncio.sleep(0.25)
+        assert last_error is not None
+        self._raise_driver_error(page, last_error)
+        raise BrowserCrash("unreachable")
 
     async def screenshot(self, page: PageHandle, *, clip: BBox | None = None) -> bytes:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        kwargs: dict[str, Any] = {}
+        if clip is not None:
+            kwargs["clip"] = {"x": clip.x, "y": clip.y, "width": clip.width, "height": clip.height}
+        try:
+            return await raw.screenshot(**kwargs)
+        except Exception as exc:
+            self._raise_driver_error(page, exc)
+        raise BrowserCrash("unreachable")
 
     async def frames(self, page: PageHandle) -> list[FrameInfo]:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        found: list[FrameInfo] = []
+        try:
+            for frame in raw.frames:
+                bbox = None
+                try:
+                    element = await frame.frame_element()
+                    box = await element.bounding_box()
+                    if box:
+                        bbox = BBox(box["x"], box["y"], box["width"], box["height"])
+                except Exception:
+                    bbox = None
+                found.append(FrameInfo(url=frame.url or "", bbox=bbox))
+            if not any(item.bbox is not None and "challenges.cloudflare.com" in item.url for item in found):
+                for element in await raw.query_selector_all("iframe"):
+                    src = await element.get_attribute("src") or ""
+                    box = await element.bounding_box()
+                    bbox = None if box is None else BBox(box["x"], box["y"], box["width"], box["height"])
+                    found.append(FrameInfo(url=src, bbox=bbox))
+        except Exception as exc:
+            self._raise_driver_error(page, exc)
+        return found
 
     async def click_humanized(self, page: PageHandle, point: Point, *, profile: ClickProfile) -> None:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        raw = self._page(page)
+        handle = (page.raw or {}).get("handle")
+        state = handle.raw.setdefault("mouse", {}) if handle is not None else {}
+        try:
+            await human_move_click(raw.mouse, point.x, point.y, state, profile)
+        except Exception as exc:
+            self._raise_driver_error(page, exc)
 
     async def current_url(self, page: PageHandle) -> str:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        return self._page(page).url
 
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]:
-        raise FetchError(ErrorCode.INTERNAL, "PatchrightDriver is a stub")
+        self._ensure_alive(handle)
+        cookies = await handle.raw["context"].cookies()
+        return [{"name": item.get("name", ""), "value": item.get("value", "")} for item in cookies]
+
+    def _page(self, page: PageHandle) -> Any:
+        handle = (page.raw or {}).get("handle")
+        if handle is not None:
+            self._ensure_alive(handle)
+        raw = (page.raw or {}).get("page")
+        if raw is None:
+            raise BrowserCrash("page is gone")
+        return raw
+
+    def _ensure_alive(self, handle: BrowserHandle) -> None:
+        if not (handle.raw or {}).get("alive"):
+            raise BrowserCrash("chrome is not alive")
+
+    def _nav(self, page: Any, response: Any) -> NavigationInfo:
+        headers = {}
+        status = None
+        content_type = "text/html"
+        if response is not None:
+            status = response.status
+            headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+            content_type = headers.get("content-type", content_type)
+        return NavigationInfo(final_url=page.url, status=status, headers=headers, content_type=content_type)
+
+    def _raise_driver_error(self, page: PageHandle, exc: Exception, *, timeout: bool = False) -> None:
+        handle = (page.raw or {}).get("handle")
+        message = str(exc).lower()
+        if handle is not None and not (handle.raw or {}).get("alive"):
+            raise BrowserCrash(str(exc)) from exc
+        if "target closed" in message or "browser has been closed" in message or "disconnected" in message:
+            if handle is not None:
+                handle.raw["alive"] = False
+            raise BrowserCrash(str(exc)) from exc
+        if timeout or "timeout" in message:
+            raise FetchError(ErrorCode.TIMEOUT, str(exc)) from exc
+        raise FetchError(ErrorCode.NAVIGATION_ERROR, str(exc)) from exc

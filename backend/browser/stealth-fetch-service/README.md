@@ -34,14 +34,15 @@
 | Scrapling 0.5.4 | 两个 managed challenge 均失败 |
 | Chrome CLI 调试端口 + CDP attach | 失败，即使驱动换成 Patchright |
 
-2/2 是 Linux headed + Xvfb。Docker 镜像仍需复测。当前骨架默认使用 FakeDriver，还不能代替上述真浏览器结论。
+2/2 是 Linux headed + Xvfb。Docker 镜像仍需复测。本分支已接上真驱动，但家宽通过率还没有新的实测数据。
 
 ## 环境
 
-- Python 3.12；骨架测试需要 pytest、httpx、FastAPI
+- Python 3.12；单元测试需要 pytest、httpx、FastAPI
+- 真浏览器需要 `pip install -e ".[browser]"`，以及本机 Google Chrome
 - 目标运行时：macOS 本机 Chrome；Docker 内 Chrome + Xvfb
-- 本阶段不启动真浏览器
 - API token 来自环境变量 `STEALTH_FETCH_TOKEN`
+- 真浏览器 selftest 需设置 `STEALTH_FETCH_REAL=1`
 
 ## 运行
 
@@ -50,11 +51,18 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -e ".[dev]"
 pytest
+pip install -e ".[browser]"
 export STEALTH_FETCH_TOKEN=dev-token
 uvicorn --factory stealth_fetch.api:create_app --host 127.0.0.1 --port 8080
 ```
 
-当前工厂默认装配 FakeDriver 和空插件表，适合把 HTTP 合同跑起来。真 Chrome 要等 `PatchrightDriver` 接上。
+默认从 `./sites` 加载插件，并用 Patchright 启动本机 Chrome。`pytest` 默认不跑真浏览器。要跑 selftest：
+
+```bash
+STEALTH_FETCH_REAL=1 pytest tests/test_real_selftest.py
+# 或
+stealth-fetch-cli selftest
+```
 
 ## 配置
 
@@ -79,6 +87,7 @@ headed: true
 channel: chrome
 executable_path: null
 credentials_path: null
+sites_dir: ./sites
 ```
 
 `host` 必须是 `127.0.0.1`。`headed` 必须为 true。凭据文件若使用，权限必须是 `0600`。
@@ -104,15 +113,15 @@ curl -s -X POST http://127.0.0.1:8080/v1/sessions \
 
 CLI：
 
-- `stealth-fetch-cli login <session_id>`：锁住该 profile。当前骨架只完成加锁，真浏览器手工登录留给后续实现。服务占用同一把锁时要先停服务。
+- `stealth-fetch-cli login <session_id>`：拿 profile 锁，headed 打开插件的 `login_url`（没有则 `about:blank`），按 Enter 后关闭。服务占用同一把锁时会拒绝启动。
 - `stealth-fetch-cli input`：经 HTTP 轮询 `needs_input`，在终端提问并提交。
-- `stealth-fetch-cli selftest`：列出 scrapingcourse 与 nopecha 的 Cloudflare 演示页。当前骨架不真正打开这些页面。
+- `stealth-fetch-cli selftest`：用临时 profile 和真驱动打开 scrapingcourse 与 nopecha 挑战页，打印通过/失败和尝试统计；任一失败则非零退出。
 
 加一个站点插件：
 
 1. 复制 `sites/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`、`public_paths`。
 2. 实现 `passive_logged_in`（返回 `LoginState`）与 `login`。需要人时调用 `ctx.ask_human`。
-3. 把插件注册进服务。当前工厂还不会自动加载 `sites/`。
+3. 放到 `sites/`。服务启动时自动加载，跳过 `_` 开头的文件。`site_id` 必须唯一。可选属性 `login_url` 供 CLI `login` 使用。
 
 爬虫应用：
 

@@ -16,3 +16,4 @@ headed: true
 channel: chrome
 executable_path: null
 credentials_path: null
+sites_dir: ./sites

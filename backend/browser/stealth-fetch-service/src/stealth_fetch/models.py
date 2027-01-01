@@ -88,8 +88,20 @@ class FrameInfo:
 @dataclass(frozen=True)
 class ClickProfile:
     wait_before_s: float = 5.0
+    iframe_wait_s: float = 12.0
+    outcome_wait_s: float = 25.0
+    poll_s: float = 0.4
     min_box_px: float = 20.0
     offset_from_left_px: float = 30.0
+    bezier_steps_min: int = 18
+    bezier_steps_max: int = 28
+    step_jitter_ms_min: int = 8
+    step_jitter_ms_max: int = 25
+    pre_press_ms_min: int = 80
+    pre_press_ms_max: int = 200
+    press_ms_min: int = 60
+    press_ms_max: int = 120
+    control_jitter_px: float = 60.0
 
 
 @dataclass(frozen=True)

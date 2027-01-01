@@ -126,6 +126,31 @@ class RuntimePluginContext:
                 transition_job(self._job, JobState.RUNNING)
 
 
+def load_plugins(directory: str) -> PluginRegistry:
+    import importlib.util
+    from pathlib import Path
+
+    registry = PluginRegistry()
+    root = Path(directory)
+    if not root.is_dir():
+        return registry
+    for path in sorted(root.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location(f"stealth_sites_{path.stem}", path)
+        if spec is None or spec.loader is None:
+            raise FetchError(ErrorCode.INVALID_REQUEST, f"cannot load plugin: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for value in vars(module).values():
+            if not isinstance(value, type):
+                continue
+            if not hasattr(value, "site_id") or not hasattr(value, "passive_logged_in"):
+                continue
+            registry.register(value())
+    return registry
+
+
 class PluginRegistry:
     def __init__(self) -> None:
         self._plugins: dict[str, SitePlugin] = {}
