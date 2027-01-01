@@ -10,6 +10,7 @@ from stealth_fetch.models import (
     FetchResult,
     HumanInputRequest,
     HumanInputResponse,
+    Job,
     Session,
 )
 
@@ -20,6 +21,7 @@ __all__ = [
     "FetchResult",
     "HumanInputRequest",
     "HumanInputResponse",
+    "Job",
     "Session",
 ]
 

@@ -1,10 +1,12 @@
 """Cloudflare managed challenge / Turnstile 处理器。
 
 检测与点击点计算可在 FakeDriver 上单测。真正等待与点击留给 PatchrightDriver。
+硬拦截（Sorry, you have been blocked / 1020）与软失败（超时未过挑战）分开。
 """
 
 from __future__ import annotations
 
+from stealth_fetch.errors import ErrorCode
 from stealth_fetch.models import (
     BBox,
     BrowserHandle,
@@ -16,6 +18,12 @@ from stealth_fetch.models import (
 from stealth_fetch.protocols import BrowserDriver, ChallengeContext
 
 TURNSTILE_HOST = "challenges.cloudflare.com"
+HARD_BLOCK_MARKERS = (
+    "Sorry, you have been blocked",
+    "you have been blocked",
+    "Error 1020",
+    "error code: 1020",
+)
 
 
 def turnstile_click_point(bbox: BBox, profile: ClickProfile | None = None) -> Point | None:
@@ -24,6 +32,11 @@ def turnstile_click_point(bbox: BBox, profile: ClickProfile | None = None) -> Po
     if bbox.width < profile.min_box_px or bbox.height < profile.min_box_px:
         return None
     return Point(x=bbox.x + profile.offset_from_left_px, y=bbox.y + bbox.height / 2.0)
+
+
+def is_hard_block(html: str, url: str = "") -> bool:
+    blob = f"{url}\n{html}"
+    return any(marker.lower() in blob.lower() for marker in HARD_BLOCK_MARKERS)
 
 
 class CloudflareChallengeHandler:
@@ -35,6 +48,10 @@ class CloudflareChallengeHandler:
     async def detect(
         self, driver: BrowserDriver, handle: BrowserHandle
     ) -> ChallengeDetection | None:
+        html = await driver.content(handle)
+        current = await driver.current_url(handle)
+        if is_hard_block(html, current):
+            return ChallengeDetection(vendor=self.vendor, kind="hard_block", fail_kind="hard")
         frames = await driver.frames(handle)
         for frame in frames:
             if TURNSTILE_HOST not in frame.url or frame.bbox is None:
@@ -48,10 +65,8 @@ class CloudflareChallengeHandler:
                 frame_url=frame.url,
                 bbox=frame.bbox,
             )
-        current = await driver.current_url(handle)
-        html = await driver.content(handle)
         if TURNSTILE_HOST in current or "cf-challenge" in html or "Just a moment" in html:
-            return ChallengeDetection(vendor=self.vendor, kind="managed")
+            return ChallengeDetection(vendor=self.vendor, kind="managed", fail_kind="soft")
         return None
 
     async def resolve(
@@ -61,15 +76,25 @@ class CloudflareChallengeHandler:
         detection: ChallengeDetection,
         ctx: ChallengeContext,
     ) -> ChallengeOutcome:
+        if detection.fail_kind == "hard" or detection.kind == "hard_block":
+            return ChallengeOutcome(
+                cleared=False,
+                vendor=self.vendor,
+                error_code=ErrorCode.BLOCKED,
+                message="hard block; do not retry",
+                fail_kind="hard",
+            )
         # TODO: clock.sleep(~5s)；再取 bbox；click_humanized；等待 challenge_cleared。
-        # 骨架阶段：若已有合格 bbox，通过 driver.click_humanized 记下点击，便于 FakeDriver 测试。
+        # 软失败：超时未解除时由编排器 wait + reload，默认再试 1 次。
         if detection.bbox is not None:
             point = turnstile_click_point(detection.bbox, self.profile)
             if point is None:
                 return ChallengeOutcome(
                     cleared=False,
                     vendor=self.vendor,
+                    error_code=ErrorCode.CHALLENGE_FAILED,
                     message="turnstile box too small",
+                    fail_kind="soft",
                 )
             await driver.click_humanized(handle, point, profile=self.profile)
             return ChallengeOutcome(cleared=True, vendor=self.vendor)
@@ -77,5 +102,7 @@ class CloudflareChallengeHandler:
         return ChallengeOutcome(
             cleared=False,
             vendor=self.vendor,
+            error_code=ErrorCode.CHALLENGE_FAILED,
             message="managed challenge resolve is not implemented in the skeleton",
+            fail_kind="soft",
         )

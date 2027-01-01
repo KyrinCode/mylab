@@ -2,12 +2,15 @@ server:
   host: 127.0.0.1
   port: 8080
   public_base_url: http://127.0.0.1:8080
+  sync_wait_s: 25
 
 runtime:
-  mode: linux_xvfb
-  display: ":99"
+  mode: local                 # local | docker
+  display: ":99"              # 仅 docker 模式使用
   worker_count: 1
   data_dir: ./data
+  hide_window: false          # macOS --window-position 未验证，保持关闭
+  novnc_on_demand: true       # 仅 docker 模式；默认不常开
 
 browser:
   driver: patchright
@@ -19,13 +22,18 @@ browser:
 
 sessions:
   auto_relogin: true
-  health_check_on_fetch: true
+  passive_login_check: true
+  idle_active_check_minutes: 30
   profile_root: ./data/profiles
+  cooldown_s: 1800
 
 queue:
   backend: memory
-  max_retries: 1
   default_timeout_s: 60
+
+challenge:
+  soft_fail_retries: 1
+  soft_fail_wait_s: 3
 
 human_input:
   broker: terminal
@@ -36,9 +44,15 @@ human_input:
 credentials:
   backend: env
 
+egress:
+  proxy_pool_enabled: false   # 家宽默认直连；配置代理池后仍遵守一会话一固定出口
+
 rate_limit:
   default_per_minute: 6
   per_site: {}
+
+debug:
+  return_cookies: false
 
 observability:
   log_level: info

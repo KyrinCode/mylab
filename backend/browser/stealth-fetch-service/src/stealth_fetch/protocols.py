@@ -15,7 +15,6 @@ from stealth_fetch.models import (
     Credentials,
     FetchRequest,
     FetchResult,
-    FetchTask,
     FrameInfo,
     HumanAttachment,
     HumanInputKind,
@@ -23,6 +22,7 @@ from stealth_fetch.models import (
     HumanInputResponse,
     HumanNotice,
     LaunchSpec,
+    Job,
     LoginOutcome,
     NavigationInfo,
     Point,
@@ -111,7 +111,11 @@ class SitePlugin(Protocol):
 
     def matches(self, url: str) -> bool: ...
 
-    async def is_logged_in(self, driver: BrowserDriver, handle: BrowserHandle) -> bool: ...
+    def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
+        """零额外流量：根据最终 URL、登录跳转和页面标记判断。None 表示无法判断。"""
+
+    async def is_logged_in(self, driver: BrowserDriver, handle: BrowserHandle) -> bool:
+        """主动检查：访问账户页。只在空闲超过 N 分钟或敏感操作前调用。"""
 
     async def login(self, ctx: PluginContext) -> LoginOutcome: ...
 
@@ -136,12 +140,16 @@ class SessionStore(Protocol):
     async def save(self, session: Session) -> None: ...
 
 
-class TaskQueue(Protocol):
-    async def enqueue(self, task: FetchTask) -> str: ...
+class JobQueue(Protocol):
+    async def enqueue(self, job: Job) -> str: ...
 
-    async def dequeue(self) -> FetchTask: ...
+    async def dequeue(self) -> Job: ...
 
-    async def complete(self, task_id: str, result: FetchResult) -> None: ...
+    async def complete(self, job_id: str, result: FetchResult) -> None: ...
+
+
+# 旧名保留。
+TaskQueue = JobQueue
 
 
 class RateLimiter(Protocol):

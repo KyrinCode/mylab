@@ -20,8 +20,9 @@
 
 - 抓取身份必须由自托管服务掌握。Cloudflare Kitesurf 这类 Workers agent browser 过不了 Turnstile：`challenges.cloudflare.com` 对挑战脚本返回 403，请求带 `CF-Worker` 与 Web Bot Auth 签名头。
 - 默认驱动应是 Patchright headed + 真实 Chrome，而不是 headless 或当前测过的其他栈。
-- fetch service 只返回 HTML / 截图 / Cookie 等原始结果；业务解析留在主应用。
-- 一个账号绑定一份 persistent profile 和一条固定出口代理；凭据只通过 ref 在登录时读取。
+- fetch service 默认只返回 HTML / 截图；Cookie 留在服务边界内，业务解析留在主应用。
+- 一个账号绑定一份 persistent profile 和一条固定出口。家宽默认直连；凭据只通过 ref 在登录时读取。
+- 运行模式可在 macOS `local`（本机 Chrome，窗口可见）和 `docker`（Chrome + Xvfb）之间切换。
 
 实测记录（2027-01-01，机房 IP，无代理，每项 2 次）：
 
@@ -39,13 +40,14 @@
 - 测试页：`scrapingcourse.com/cloudflare-challenge`、`nopecha.com/demo/cloudflare`。
 - `nopecha` / `2captcha` 的 Turnstile demo 使用测试 sitekey `3x00000000000000000000FF`，只能验证点击逻辑。
 - 已验证点击：等待约 5s；`page.frames` 找 `challenges.cloudflare.com`，`frame_element().bounding_box()`，跳过边长 &lt; 20px；距左边 30px、垂直居中点击；二次 Bézier 18–28 步，步间 8–25ms，按下 60–120ms。
+- 上述 2/2 是在 Linux 机器上 headed + Xvfb 测得的，不是物理显示器。Docker 镜像仍需单独复测。
 
-尚未验证：Docker + Xvfb 下的通过率、住宅代理绑定后的通过率、长时间复用 profile。这些列在 DESIGN.md 第 16 节。
+已拍板的设计决策和仍待验证的风险见 DESIGN.md 第 16 节。
 
 ## 环境
 
 - Python 3.12（骨架仅用标准库；开发测试需要 pytest）
-- 设计目标运行时：Google Chrome stable、Patchright Python 绑定、Linux 上的 Xvfb
+- 设计目标运行时：macOS 本机 Google Chrome stable（`local`），以及 Docker 内 Chrome + Xvfb（`docker`）
 - 本阶段不安装 Chrome，也不启动浏览器
 - 上游参考：Patchright Python README 的 headed persistent Chrome 配置
 

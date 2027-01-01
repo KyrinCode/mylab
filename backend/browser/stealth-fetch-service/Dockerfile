@@ -1,5 +1,7 @@
 # 草图：评审用，不是已验证的生产镜像。
-# 需要 headed Google Chrome + Xvfb。可选 noVNC 在后续阶段再加。
+# docker 模式：headed Google Chrome + Xvfb。noVNC 按需再加。
+# Linux 版 Chrome stable 只有 x86_64。Apple Silicon 上需要 linux/amd64 模拟，镜像本身仍需复测。
+# arm64 Chromium 不是 real Chrome，不作为默认身份。
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \

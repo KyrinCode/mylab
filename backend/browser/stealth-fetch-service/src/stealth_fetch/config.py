@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from stealth_fetch.errors import ErrorCode, FetchError
+from stealth_fetch.models import RunMode
 
 
 @dataclass
@@ -14,14 +15,17 @@ class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8080
     public_base_url: str = "http://127.0.0.1:8080"
+    sync_wait_s: float = 25.0
 
 
 @dataclass
 class RuntimeConfig:
-    mode: str = "linux_xvfb"
+    mode: str = RunMode.LOCAL.value
     display: str = ":99"
     worker_count: int = 1
     data_dir: str = "./data"
+    hide_window: bool = False
+    novnc_on_demand: bool = True
 
 
 @dataclass
@@ -37,15 +41,22 @@ class BrowserConfig:
 @dataclass
 class SessionsConfig:
     auto_relogin: bool = True
-    health_check_on_fetch: bool = True
+    passive_login_check: bool = True
+    idle_active_check_minutes: float = 30.0
     profile_root: str = "./data/profiles"
+    cooldown_s: float = 1800.0
 
 
 @dataclass
 class QueueConfig:
     backend: str = "memory"
-    max_retries: int = 1
     default_timeout_s: float = 60.0
+
+
+@dataclass
+class ChallengeConfig:
+    soft_fail_retries: int = 1
+    soft_fail_wait_s: float = 3.0
 
 
 @dataclass
@@ -62,9 +73,19 @@ class CredentialsConfig:
 
 
 @dataclass
+class EgressConfig:
+    proxy_pool_enabled: bool = False
+
+
+@dataclass
 class RateLimitConfig:
     default_per_minute: int = 6
     per_site: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class DebugConfig:
+    return_cookies: bool = False
 
 
 @dataclass
@@ -81,9 +102,12 @@ class AppConfig:
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     sessions: SessionsConfig = field(default_factory=SessionsConfig)
     queue: QueueConfig = field(default_factory=QueueConfig)
+    challenge: ChallengeConfig = field(default_factory=ChallengeConfig)
     human_input: HumanInputConfig = field(default_factory=HumanInputConfig)
     credentials: CredentialsConfig = field(default_factory=CredentialsConfig)
+    egress: EgressConfig = field(default_factory=EgressConfig)
     rate_limit: RateLimitConfig = field(default_factory=RateLimitConfig)
+    debug: DebugConfig = field(default_factory=DebugConfig)
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
 
     def validate(self) -> None:
@@ -99,8 +123,23 @@ class AppConfig:
                 ErrorCode.INVALID_REQUEST,
                 "worker_count > 1 is designed but not enabled in phase 1",
             )
-        if self.runtime.mode not in {"linux_xvfb", "macos_offscreen", "headed_debug"}:
+        if self.runtime.mode not in {RunMode.LOCAL.value, RunMode.DOCKER.value}:
             raise FetchError(ErrorCode.INVALID_REQUEST, f"unknown runtime.mode: {self.runtime.mode}")
+        if self.runtime.hide_window:
+            raise FetchError(
+                ErrorCode.INVALID_REQUEST,
+                "macOS window-position args are untested and must stay off",
+            )
+        if not self.sessions.passive_login_check:
+            raise FetchError(
+                ErrorCode.INVALID_REQUEST,
+                "passive login check cannot be disabled; skipping it can return logged-out pages as valid",
+            )
+        if self.challenge.soft_fail_retries < 0:
+            raise FetchError(ErrorCode.INVALID_REQUEST, "soft_fail_retries must be >= 0")
+        if self.debug.return_cookies and self.runtime.mode == RunMode.DOCKER.value:
+            # 允许，但仍默认关闭；这里只提醒调用方这是调试开关。
+            pass
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
@@ -121,11 +160,21 @@ def config_from_mapping(data: dict[str, Any]) -> AppConfig:
     cfg = AppConfig()
     browser = data.get("browser") or {}
     runtime = data.get("runtime") or {}
+    debug = data.get("debug") or {}
+    sessions = data.get("sessions") or {}
     if "headed" in browser:
         cfg.browser.headed = bool(browser["headed"])
     if "chrome_args_policy" in browser:
         cfg.browser.chrome_args_policy = str(browser["chrome_args_policy"])
     if "worker_count" in runtime:
         cfg.runtime.worker_count = int(runtime["worker_count"])
+    if "mode" in runtime:
+        cfg.runtime.mode = str(runtime["mode"])
+    if "hide_window" in runtime:
+        cfg.runtime.hide_window = bool(runtime["hide_window"])
+    if "return_cookies" in debug:
+        cfg.debug.return_cookies = bool(debug["return_cookies"])
+    if "passive_login_check" in sessions:
+        cfg.sessions.passive_login_check = bool(sessions["passive_login_check"])
     cfg.validate()
     return cfg
