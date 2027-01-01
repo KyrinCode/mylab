@@ -107,7 +107,8 @@ class FetchService:
         return job
 
     async def fetch(self, request: FetchRequest) -> Job:
-        await self.start()
+        if self._worker_task is None:
+            raise FetchError(ErrorCode.INTERNAL, "worker is not running")
         request.validate()
         session = self.sessions.get(request.session_id)
         self.plugins.bind(request.url, session.site_id)
@@ -125,12 +126,12 @@ class FetchService:
         self._queued.append(job.job_id)
         self._wake.set()
         try:
-            await asyncio.wait_for(self._wait_sync(job), timeout=self.sync_wait_s)
+            await asyncio.wait_for(self._wait_until_sync_boundary(job), timeout=self.sync_wait_s)
         except TimeoutError:
             pass
         return job
 
-    async def _wait_sync(self, job: Job) -> None:
+    async def _wait_until_sync_boundary(self, job: Job) -> None:
         while job.state in {JobState.QUEUED, JobState.RUNNING}:
             assert job.settled is not None
             job.settled.clear()

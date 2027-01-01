@@ -56,7 +56,7 @@ flowchart LR
 
 | 组件 | 负责 |
 |---|---|
-| HTTP API | fetch / jobs / input / sessions；bearer token |
+| HTTP API | FastAPI + uvicorn；fetch / jobs / input / sessions；bearer token |
 | Orchestrator | 入队、单 worker、站点就绪时间、作业状态机、异常映射 |
 | SessionManager | SQLite 会话、profile 锁、常驻浏览器、冷却 |
 | BrowserDriver | 只 launch persistent context；每次 fetch 新开 tab |
@@ -65,7 +65,7 @@ flowchart LR
 | CredentialStore | 按 `credential_ref` 取值；文件必须 0600 |
 | CLI | `login` / `input` / `selftest` |
 
-串行模型：一个 worker 消费有界队列。API 只入队和等待。队列满返回 HTTP 503，不创建失败 Job。`needs_input` 期间 worker 仍被占用，因为只有一个浏览器。
+串行模型：FastAPI 处理器、有界队列和单 worker 跑在同一个 asyncio 事件循环里。应用 lifespan 启动 worker。同步等待就是 `await` Job 的完成或 `needs_input` 事件，带 `sync_wait_s` 超时。API 只入队和等待。队列满返回 HTTP 503，不创建失败 Job。`needs_input` 期间 worker 仍被占用，因为只有一个浏览器。
 
 每个站点记录 `next_allowed_at`。worker 挑选最早且站点已就绪的 Job，不在锁里 sleep。一个站点的间隔不挡住其他站点的排队 Job。
 
@@ -145,7 +145,7 @@ GET  /v1/sessions
 GET  /v1/sessions/{id}
 ```
 
-API 绑 `127.0.0.1`，要求 `Authorization: Bearer $STEALTH_FETCH_TOKEN`。
+API 绑 `127.0.0.1`，bearer token 由 FastAPI dependency 校验，来自 `STEALTH_FETCH_TOKEN`。
 
 服务层：400 坏请求或 URL 不属于该站点，401 未授权，409 冷却或 input 冲突，503 队列满，500 内部错误。冷却中的会话在入队前直接 409，不创建 Job。
 
@@ -257,7 +257,7 @@ CLI：
 
 ## 13. 测试
 
-- 无 Chrome：YAML 配置、请求校验、点击点、FakeDriver fetch、未知登录态失败闭合、点击后复检、硬拦截冷却、`needs_input` 立即返回、第二 Job 排队、域名不匹配、系统 profile 拒绝、`cf_clearance` 不当成功。
+- 无 Chrome：用 FastAPI TestClient + FakeDriver 覆盖 YAML 配置、请求校验、点击点、fetch、未知登录态失败闭合、点击后复检、硬拦截冷却、`needs_input` 立即返回、第二 Job 排队、401、域名不匹配、会话列表、系统 profile 拒绝、`cf_clearance` 不当成功。
 - 有 Chrome 后再做 local 静态页、Linux Xvfb、Docker 镜像复测。
 
 ---

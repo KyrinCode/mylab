@@ -17,5 +17,6 @@ trap cleanup EXIT INT TERM
 #   x11vnc -display ":${DISPLAY_NUM}" -localhost -rfbauth /run/vnc.pass -rfbport 5900 &
 # fi
 
-echo "P1: uvicorn stealth_fetch.api:create_app --host 0.0.0.0 --port 8080" >&2
+# API 只绑 127.0.0.1。需要 STEALTH_FETCH_TOKEN。
+# uvicorn --factory stealth_fetch.api:create_app --host 127.0.0.1 --port 8080
 wait "$XVFB_PID"

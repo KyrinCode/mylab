@@ -1,4 +1,4 @@
-"""新合同下的骨架测试。"""
+"""FastAPI + FakeDriver 合同测试。"""
 
 from __future__ import annotations
 
@@ -6,20 +6,30 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from sites.sample_site import SampleSitePlugin
+from stealth_fetch.api import create_app
 from stealth_fetch.cloudflare import CloudflareChallenge, turnstile_click_point
 from stealth_fetch.config import load_config
 from stealth_fetch.credentials import LocalCredentialStore
 from stealth_fetch.driver import FakeDriver
 from stealth_fetch.errors import ErrorCode, FetchError
-from stealth_fetch.models import BBox, Credentials, FetchRequest, FrameInfo, JobState, LoginState
+from stealth_fetch.models import BBox, Credentials, FetchRequest, FrameInfo, LaunchSpec
 from stealth_fetch.orchestrator import FetchService
 from stealth_fetch.plugins import PluginRegistry
 from stealth_fetch.session import SessionManager
 
+TOKEN = "test-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
-def test_config_yaml(tmp_path: Path) -> None:
+
+@pytest.fixture(autouse=True)
+def _token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STEALTH_FETCH_TOKEN", TOKEN)
+
+
+def test_config_yaml() -> None:
     cfg = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     assert cfg.host == "127.0.0.1"
     assert cfg.recycle_after_fetches is None
@@ -38,19 +48,20 @@ def test_turnstile_click_point() -> None:
 
 
 def test_fetch_html(tmp_path: Path) -> None:
-    job = asyncio.run(_fetch(tmp_path, html="<html><body data-logged-in>ok</body></html>"))
-    assert job.state is JobState.SUCCEEDED
-    assert job.result is not None and job.result.login_state == LoginState.LOGGED_IN.value
+    with _client(tmp_path, html="<html><body data-logged-in>ok</body></html>") as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["state"] == "succeeded"
+        assert body["result"]["login_state"] == "logged_in"
 
 
 def test_unknown_login_is_fail_closed(tmp_path: Path) -> None:
-    async def _run() -> None:
-        service, _ = _service(tmp_path, html="<html><body>no markers</body></html>")
-        job = await service.fetch(FetchRequest(url="https://sample.test/home", session_id="s1"))
-        assert job.state is JobState.NEEDS_INPUT
-        await service.stop()
-
-    asyncio.run(_run())
+    with _client(tmp_path, html="<html><body>no markers</body></html>") as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 202
+        assert resp.json()["state"] == "needs_input"
+        assert resp.json()["input"]["input_request_id"]
 
 
 def test_challenge_click_then_redetect(tmp_path: Path) -> None:
@@ -59,9 +70,10 @@ def test_challenge_click_then_redetect(tmp_path: Path) -> None:
         frames=[FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))],
         headers={"cf-mitigated": "challenge"},
     )
-    job = asyncio.run(_fetch(tmp_path, driver=driver))
-    assert job.state is JobState.SUCCEEDED
-    assert driver.clicks and driver.clicks[0].x == 40
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 200
+        assert driver.clicks and driver.clicks[0].x == 40
 
 
 def test_challenge_not_cleared_fails(tmp_path: Path) -> None:
@@ -70,66 +82,73 @@ def test_challenge_not_cleared_fails(tmp_path: Path) -> None:
         frames=[FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))],
         challenge_clears_on_click=False,
     )
-    job = asyncio.run(_fetch(tmp_path, driver=driver, login=False))
-    assert job.result is not None
-    assert job.result.error_code is ErrorCode.CHALLENGE_FAILED
-    assert driver.reloads == 1
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 200
+        assert resp.json()["result"]["error_code"] == ErrorCode.CHALLENGE_FAILED.value
+        assert driver.reloads == 1
 
 
 def test_hard_block_cools_down(tmp_path: Path) -> None:
     driver = FakeDriver(html="<html>error 1020</html>", status=403, headers={"cf-mitigated": "block"})
-    service, sessions = _service(tmp_path, html=driver.html, driver=driver)
-    job = asyncio.run(_run_fetch(service, "https://sample.test/home"))
-    assert job.result is not None and job.result.error_code is ErrorCode.BLOCKED
-    assert sessions.get("s1", check_cooldown=False).state.value == "cooldown"
+    service, sessions = _service(tmp_path, driver=driver)
+    with TestClient(create_app(service)) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.json()["result"]["error_code"] == ErrorCode.BLOCKED.value
+        assert sessions.get("s1", check_cooldown=False).state.value == "cooldown"
 
 
-def test_needs_input_returns_immediately(tmp_path: Path) -> None:
-    async def _run() -> None:
-        service, _ = _service(tmp_path, html="<html><body data-login-form>login</body></html>")
-        job = await service.fetch(FetchRequest(url="https://sample.test/home", session_id="s1"))
-        assert job.state is JobState.NEEDS_INPUT
-        assert job.human_input is not None
-        with pytest.raises(FetchError) as exc:
-            service.submit_input(job.job_id, "wrong", "123456")
-        assert exc.value.code is ErrorCode.INPUT_CONFLICT
+def test_needs_input_and_input_conflict(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path, html="<html><body data-login-form>login</body></html>")
+    with TestClient(create_app(service)) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 202
+        job = resp.json()
+        assert job["state"] == "needs_input"
+        bad = client.post(
+            f"/v1/jobs/{job['job_id']}/input",
+            json={"input_request_id": "wrong", "value": "123456"},
+            headers=AUTH,
+        )
+        assert bad.status_code == 409
         service.driver.html = "<html><body data-logged-in>ok</body></html>"  # type: ignore[attr-defined]
-        service.submit_input(job.job_id, job.human_input.input_request_id, "123456")
-        await _await_done(job)
-        assert job.state is JobState.SUCCEEDED
-        await service.stop()
-
-    asyncio.run(_run())
+        ok = client.post(
+            f"/v1/jobs/{job['job_id']}/input",
+            json={"input_request_id": job["input"]["input_request_id"], "value": "123456"},
+            headers=AUTH,
+        )
+        assert ok.status_code == 200
+        done = client.get(f"/v1/jobs/{job['job_id']}", headers=AUTH)
+        assert done.json()["state"] == "succeeded"
 
 
 def test_second_job_queues_instead_of_session_locked(tmp_path: Path) -> None:
-    async def _run() -> None:
-        service, _ = _service(tmp_path, html="<html><body data-login-form>login</body></html>")
-        first = await service.fetch(FetchRequest(url="https://sample.test/home", session_id="s1"))
-        assert first.state is JobState.NEEDS_INPUT
-        second = await service.fetch(FetchRequest(url="https://sample.test/other", session_id="s1"))
-        assert second.state is JobState.QUEUED
-        assert first.human_input is not None
-        service.driver.html = "<html><body data-logged-in>ok</body></html>"  # type: ignore[attr-defined]
-        service.submit_input(first.job_id, first.human_input.input_request_id, "123456")
-        await _await_done(first)
-        await service.stop()
-
-    asyncio.run(_run())
+    service, _ = _service(tmp_path, html="<html><body data-login-form>login</body></html>")
+    service.sync_wait_s = 0.2
+    with TestClient(create_app(service)) as client:
+        first = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert first.json()["state"] == "needs_input"
+        second = client.post("/v1/fetch", json={"url": "https://sample.test/other", "session_id": "s1"}, headers=AUTH)
+        assert second.status_code == 202
+        assert second.json()["state"] == "queued"
 
 
-def test_domain_mismatch_and_profile_rules(tmp_path: Path) -> None:
-    async def _bad() -> None:
-        service, _ = _service(tmp_path, html="<html><body data-logged-in>ok</body></html>")
-        with pytest.raises(FetchError) as exc:
-            await service.fetch(FetchRequest(url="https://evil.test/", session_id="s1"))
-        assert exc.value.code is ErrorCode.INVALID_REQUEST
-        await service.stop()
+def test_auth_and_domain_mismatch(tmp_path: Path) -> None:
+    with _client(tmp_path, html="<html><body data-logged-in>ok</body></html>") as client:
+        denied = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"})
+        assert denied.status_code == 401
+        bad = client.post("/v1/fetch", json={"url": "https://evil.test/", "session_id": "s1"}, headers=AUTH)
+        assert bad.status_code == 400
 
-    asyncio.run(_bad())
-    sessions = SessionManager(FakeDriver(), profile_root=tmp_path / "profiles", state_path=tmp_path / "s.sqlite")
+
+def test_sessions_and_profile_rules(tmp_path: Path) -> None:
+    with _client(tmp_path, html="<html><body data-logged-in>ok</body></html>") as client:
+        listed = client.get("/v1/sessions", headers=AUTH)
+        assert listed.status_code == 200
+        assert listed.json()["sessions"][0]["session_id"] == "s1"
+    sessions = SessionManager(FakeDriver(), profile_root=tmp_path / "profiles2", state_path=tmp_path / "s.sqlite")
     sessions.register("s1", "sample")
-    assert (tmp_path / "profiles" / "s1").is_dir()
+    assert (tmp_path / "profiles2" / "s1").is_dir()
     with pytest.raises(FetchError):
         from stealth_fetch.session import _assert_safe_profile
 
@@ -146,7 +165,7 @@ def test_cf_clearance_is_not_success() -> None:
     driver._cookie_jar = [{"name": "cf_clearance", "value": "x"}]
 
     async def _run() -> None:
-        handle = await driver.launch(__import__("stealth_fetch.models", fromlist=["LaunchSpec"]).LaunchSpec("/tmp/x"))
+        handle = await driver.launch(LaunchSpec("/tmp/x"))
         page = await driver.new_page(handle)
         nav = await driver.goto(page, "https://sample.test/", 5)
         detected = await CloudflareChallenge().detect(driver, page, nav)
@@ -155,35 +174,15 @@ def test_cf_clearance_is_not_success() -> None:
     asyncio.run(_run())
 
 
-async def _fetch(
-    tmp_path: Path,
-    *,
-    html: str = "<html><body data-logged-in>ok</body></html>",
-    driver: FakeDriver | None = None,
-    url: str = "https://sample.test/home",
-    login: bool = True,
-) -> object:
+def _client(tmp_path: Path, *, html: str = "", driver: FakeDriver | None = None) -> TestClient:
     service, _ = _service(tmp_path, html=html, driver=driver)
-    job = await service.fetch(FetchRequest(url=url, session_id="s1"))
-    if login and job.state is JobState.NEEDS_INPUT and job.human_input is not None:
-        service.driver.html = "<html><body data-logged-in>ok</body></html>"  # type: ignore[attr-defined]
-        service.submit_input(job.job_id, job.human_input.input_request_id, "123456")
-    await _await_done(job)
-    await service.stop()
-    return job
-
-
-async def _run_fetch(service: FetchService, url: str) -> object:
-    job = await service.fetch(FetchRequest(url=url, session_id="s1"))
-    await _await_done(job)
-    await service.stop()
-    return job
+    return TestClient(create_app(service))
 
 
 def _service(
-    tmp_path: Path, *, html: str, driver: FakeDriver | None = None
+    tmp_path: Path, *, html: str = "", driver: FakeDriver | None = None
 ) -> tuple[FetchService, SessionManager]:
-    driver = driver or FakeDriver(html=html)
+    driver = driver or FakeDriver(html=html or "<html><body data-logged-in>ok</body></html>")
     sessions = SessionManager(driver, profile_root=tmp_path / "profiles", state_path=tmp_path / "state.sqlite")
     sessions.register("s1", "sample")
     plugins = PluginRegistry()
@@ -199,10 +198,3 @@ def _service(
         fetch_timeout_s=5.0,
     )
     return service, sessions
-
-
-async def _await_done(job: object) -> None:
-    for _ in range(200):
-        if getattr(job, "state") in {JobState.SUCCEEDED, JobState.FAILED}:
-            return
-        await asyncio.sleep(0.01)

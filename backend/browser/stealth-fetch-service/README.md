@@ -46,7 +46,7 @@
 
 ## 环境
 
-- Python 3.12；骨架测试需要 pytest 与 PyYAML
+- Python 3.12；骨架测试需要 pytest、httpx、FastAPI
 - 目标运行时：macOS 本机 Chrome；Docker 内 Chrome + Xvfb
 - 本阶段不启动真浏览器
 - API token 来自环境变量 `STEALTH_FETCH_TOKEN`
@@ -58,6 +58,8 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -e ".[dev]"
 pytest
+export STEALTH_FETCH_TOKEN=dev-token
+uvicorn --factory stealth_fetch.api:create_app --host 127.0.0.1 --port 8080
 ```
 
 ## 状态
