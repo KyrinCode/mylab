@@ -1,7 +1,8 @@
-"""新站点插件模板。
+"""新站点插件模板。放在 sites/ 目录。
 
-复制本文件，改 site_id / allowed_domains / 登录与被动检查。
+复制本文件为 sites/<site_id>.py，改 site_id / allowed_domains / 登录与被动检查。
 插件是所有者自己的代码：只通过 ctx 取凭据、要人工输入、操作当前浏览器。
+框架侧的路由与上下文仍在 stealth_fetch.plugins。
 """
 
 from __future__ import annotations

@@ -38,7 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY pyproject.toml README.md DESIGN.md ./
 COPY src ./src
-COPY plugins ./plugins
+COPY sites ./sites
 COPY config.example.yaml ./
 COPY deploy/entrypoint.sh /entrypoint.sh
 # VNC 由 entrypoint 按需启动，不进入业务代码。

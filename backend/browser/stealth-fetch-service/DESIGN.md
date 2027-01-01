@@ -80,7 +80,7 @@ src/stealth_fetch/
   api.py
   client.py         # 爬虫应用用的薄客户端
   cli.py            # stealth-fetch-cli
-plugins/
+sites/
   _template.py
   sample_site.py
 ```
@@ -240,7 +240,7 @@ executable_path: null
 
 ## 12. 如何加一个爬虫
 
-1. 复制 `plugins/_template.py`，改 `site_id`、`allowed_domains`、`min_interval_s`。
+1. 复制 `sites/_template.py`，改 `site_id`、`allowed_domains`、`min_interval_s`。
 2. 实现 `passive_logged_in` 和 `login`。需要人时调用 `ctx.ask_human`。
 3. 注册会话：`session_id`、`site_id`、独占 `user_data_dir`、`credential_ref`。
 4. 爬虫应用用 `client.FetchClient.fetch(url, session_id)`。若返回 `needs_input`，跑 `stealth-fetch-cli` 或自己调 `submit_input`。

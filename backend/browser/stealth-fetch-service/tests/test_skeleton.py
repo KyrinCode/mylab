@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from plugins.sample_site import SampleSitePlugin
+from sites.sample_site import SampleSitePlugin
 from stealth_fetch.api import create_app
 from stealth_fetch.cloudflare import turnstile_click_point
 from stealth_fetch.config import load_config

@@ -2,7 +2,7 @@
 
 自托管的精简抓取框架：主应用声明要哪一页，服务用可信浏览器身份返回原始结果。本阶段交付设计和可导入骨架。
 
-完整方案见 [DESIGN.md](DESIGN.md)。
+完整方案见 [DESIGN.md](DESIGN.md)。讨论用评审意见见 [REVIEW.md](REVIEW.md)，不自动改设计。
 
 ## 问题
 
@@ -35,7 +35,7 @@
 
 ## 如何加一个爬虫
 
-1. 复制 `plugins/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`。
+1. 复制 `sites/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`。
 2. 实现 `passive_logged_in` 与 `login`；需要人时调用 `ctx.ask_human`。
 3. 为该站点账号注册独占 profile 的会话。
 4. 爬虫应用使用 `stealth_fetch.client.FetchClient`；人工输入跑 `stealth-fetch-cli`。
