@@ -123,6 +123,7 @@ async def run_selftest(config_path: str | None = None) -> int:
             attempts = 1
             challenge_seen = False
             outcome = "none"
+            detail = ""
             try:
                 nav = await driver.goto(page, url, 60.0)
                 detection = await challenge.detect(driver, page, nav)
@@ -142,14 +143,19 @@ async def run_selftest(config_path: str | None = None) -> int:
                 html = await driver.content(page)
                 still = await challenge.detect(driver, page, None)
                 passed = _selftest_passed(kind, html, still)
+                if not passed and outcome == "none":
+                    outcome = "failed"
             except Exception as exc:
                 passed = False
-                outcome = str(exc)
-                html = ""
-            print(
+                outcome = "failed"
+                detail = str(exc)
+            line = (
                 f"{kind}: {'PASS' if passed else 'FAIL'} "
                 f"attempts={attempts} challenge_seen={challenge_seen} outcome={outcome}"
             )
+            if detail:
+                line += f" detail={detail}"
+            print(line)
             failed = failed or not passed
             await driver.close_page(page)
     finally:

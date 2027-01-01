@@ -21,6 +21,25 @@ class BrowserCrash(Exception):
     """浏览器进程已死或页面失联。"""
 
 
+class NavigationRace(Exception):
+    """页面正在跳转，当前 DOM 查询失效。"""
+
+
+_NAVIGATION_MARKERS = (
+    "execution context was destroyed",
+    "most likely because of a navigation",
+    "frame was detached",
+    "frame detached",
+    "target closed",
+    "navigating and changing the content",
+)
+
+
+def is_navigation_race(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _NAVIGATION_MARKERS)
+
+
 class BrowserDriver(Protocol):
     name: str
 
@@ -37,6 +56,7 @@ class BrowserDriver(Protocol):
     async def frames(self, page: PageHandle) -> list[FrameInfo]: ...
     async def click_humanized(self, page: PageHandle, point: Point, *, profile: ClickProfile) -> None: ...
     async def current_url(self, page: PageHandle) -> str: ...
+    async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None: ...
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]: ...
 
 
@@ -144,6 +164,9 @@ class FakeDriver:
 
     async def current_url(self, page: PageHandle) -> str:
         return self._current_url
+
+    async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None:
+        return None
 
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]:
         return list(self._cookie_jar)
@@ -272,21 +295,7 @@ class PatchrightDriver:
             self._raise_driver_error(page, exc, timeout=True)
 
     async def content(self, page: PageHandle) -> str:
-        import asyncio
-
-        raw = self._page(page)
-        last_error: Exception | None = None
-        for _ in range(8):
-            try:
-                return await raw.content()
-            except Exception as exc:
-                last_error = exc
-                if "navigating" not in str(exc).lower():
-                    self._raise_driver_error(page, exc)
-                await asyncio.sleep(0.25)
-        assert last_error is not None
-        self._raise_driver_error(page, last_error)
-        raise BrowserCrash("unreachable")
+        return await self._retry_navigation(page, lambda raw: raw.content())
 
     async def screenshot(self, page: PageHandle, *, clip: BBox | None = None) -> bytes:
         raw = self._page(page)
@@ -300,9 +309,8 @@ class PatchrightDriver:
         raise BrowserCrash("unreachable")
 
     async def frames(self, page: PageHandle) -> list[FrameInfo]:
-        raw = self._page(page)
-        found: list[FrameInfo] = []
-        try:
+        async def _read(raw: Any) -> list[FrameInfo]:
+            found: list[FrameInfo] = []
             for frame in raw.frames:
                 bbox = None
                 try:
@@ -310,7 +318,9 @@ class PatchrightDriver:
                     box = await element.bounding_box()
                     if box:
                         bbox = BBox(box["x"], box["y"], box["width"], box["height"])
-                except Exception:
+                except Exception as exc:
+                    if is_navigation_race(exc):
+                        raise
                     bbox = None
                 found.append(FrameInfo(url=frame.url or "", bbox=bbox))
             if not any(item.bbox is not None and "challenges.cloudflare.com" in item.url for item in found):
@@ -319,9 +329,9 @@ class PatchrightDriver:
                     box = await element.bounding_box()
                     bbox = None if box is None else BBox(box["x"], box["y"], box["width"], box["height"])
                     found.append(FrameInfo(url=src, bbox=bbox))
-        except Exception as exc:
-            self._raise_driver_error(page, exc)
-        return found
+            return found
+
+        return await self._retry_navigation(page, _read)
 
     async def click_humanized(self, page: PageHandle, point: Point, *, profile: ClickProfile) -> None:
         raw = self._page(page)
@@ -334,6 +344,15 @@ class PatchrightDriver:
 
     async def current_url(self, page: PageHandle) -> str:
         return self._page(page).url
+
+    async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None:
+        raw = self._page(page)
+        try:
+            await raw.wait_for_load_state("domcontentloaded", timeout=timeout_s * 1000)
+        except Exception as exc:
+            if is_navigation_race(exc):
+                return
+            self._raise_driver_error(page, exc)
 
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]:
         self._ensure_alive(handle)
@@ -368,10 +387,29 @@ class PatchrightDriver:
         message = str(exc).lower()
         if handle is not None and not (handle.raw or {}).get("alive"):
             raise BrowserCrash(str(exc)) from exc
-        if "target closed" in message or "browser has been closed" in message or "disconnected" in message:
+        if "browser has been closed" in message or "disconnected" in message:
             if handle is not None:
                 handle.raw["alive"] = False
             raise BrowserCrash(str(exc)) from exc
+        if is_navigation_race(exc):
+            raise NavigationRace(str(exc)) from exc
         if timeout or "timeout" in message:
             raise FetchError(ErrorCode.TIMEOUT, str(exc)) from exc
         raise FetchError(ErrorCode.NAVIGATION_ERROR, str(exc)) from exc
+
+    async def _retry_navigation(self, page: PageHandle, action: Any) -> Any:
+        import asyncio
+
+        last_error: Exception | None = None
+        for _ in range(8):
+            raw = self._page(page)
+            try:
+                return await action(raw)
+            except Exception as exc:
+                last_error = exc
+                if not is_navigation_race(exc):
+                    self._raise_driver_error(page, exc)
+                await self.wait_ready(page)
+                await asyncio.sleep(0.2)
+        assert last_error is not None
+        raise NavigationRace(str(last_error)) from last_error

@@ -20,6 +20,8 @@
 
 完成标准：`pip install -e ".[dev]" && pytest` 通过；FakeDriver 单测仍过；autoload 与点击复检有单测；真浏览器 selftest 为可选，需 `STEALTH_FETCH_REAL=1`。
 
+实测记录：所有者测试机（Patchright 基线曾 2/2 通过的同一台 Linux、Xvfb headed、机房 IP）上，`stealth-fetch-cli selftest` 跑 4 次：scrapingcourse 4/4 通过（attempts=1）；nopecha 3/4 通过。唯一一次失败是导航竞态，不是检测失败：`outcome=Page.query_selector_all: Execution context was destroyed, most likely because of a navigation.` 挑战已通过并开始跳转时，找框 / 复检仍在查 DOM。云端 VM 上的同一次 selftest 失败，说明环境会影响结果。
+
 ### 2. 所有者 Mac 上的 local 实测
 
 家宽住宅 IP。验证：已验证配置下的 CF 通过率；服务重启后 session / `cf_clearance` 仍可用；人工输入端到端；杀掉 Chrome 后的崩溃恢复。

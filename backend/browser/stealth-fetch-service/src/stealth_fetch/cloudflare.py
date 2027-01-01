@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from stealth_fetch.driver import BrowserDriver
+from stealth_fetch.driver import BrowserDriver, NavigationRace, is_navigation_race
 from stealth_fetch.models import (
     BBox,
     ChallengeDetection,
@@ -33,6 +33,22 @@ class CloudflareChallenge:
 
     async def detect(
         self, driver: BrowserDriver, page: PageHandle, nav: NavigationInfo | None = None
+    ) -> ChallengeDetection | None:
+        last_error: BaseException | None = None
+        for _ in range(6):
+            try:
+                return await self._detect_once(driver, page, nav)
+            except Exception as exc:
+                if not isinstance(exc, NavigationRace) and not is_navigation_race(exc):
+                    raise
+                last_error = exc
+                await driver.wait_ready(page)
+        if last_error is not None:
+            raise NavigationRace(str(last_error)) from last_error
+        return None
+
+    async def _detect_once(
+        self, driver: BrowserDriver, page: PageHandle, nav: NavigationInfo | None
     ) -> ChallengeDetection | None:
         html = await driver.content(page)
         url = await driver.current_url(page)
@@ -68,16 +84,32 @@ class CloudflareChallenge:
             current = await self._wait_for_box(driver, page, current)
         if current.kind == "hard_block":
             return ChallengeResult.BLOCKED
+        clicked = False
         if current.bbox is not None:
             if self.profile.wait_before_s > 0:
                 await asyncio.sleep(self.profile.wait_before_s)
             point = turnstile_click_point(current.bbox, self.profile)
             if point is None:
                 return ChallengeResult.FAILED
-            await driver.click_humanized(page, point, profile=self.profile)
+            try:
+                await driver.click_humanized(page, point, profile=self.profile)
+            except Exception as exc:
+                if not isinstance(exc, NavigationRace) and not is_navigation_race(exc):
+                    raise
+                await driver.wait_ready(page)
+            clicked = True
         deadline = started + self.profile.outcome_wait_s
         while True:
-            again = await self.detect(driver, page, None)
+            try:
+                again = await self.detect(driver, page, None)
+            except Exception as exc:
+                if not isinstance(exc, NavigationRace) and not is_navigation_race(exc):
+                    raise
+                await driver.wait_ready(page)
+                if clicked:
+                    again = await self.detect(driver, page, None)
+                else:
+                    raise
             if again is None:
                 return ChallengeResult.PASSED
             if again.kind == "hard_block":

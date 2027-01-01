@@ -214,6 +214,37 @@ def test_click_loop_redetects_until_clear() -> None:
     asyncio.run(_run())
 
 
+def test_detect_retries_navigation_race() -> None:
+    class RacingDriver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__(
+                html="<html><body data-logged-in>cleared</body></html>",
+                frames=[],
+            )
+            self.races = 1
+
+        async def frames(self, page: object) -> list[FrameInfo]:
+            if self.races:
+                self.races -= 1
+                raise RuntimeError(
+                    "Page.query_selector_all: Execution context was destroyed, most likely because of a navigation."
+                )
+            return await super().frames(page)  # type: ignore[arg-type]
+
+    driver = RacingDriver()
+    challenge = CloudflareChallenge(ClickProfile(wait_before_s=0, iframe_wait_s=0, outcome_wait_s=0, poll_s=0))
+
+    async def _run() -> None:
+        handle = await driver.launch(LaunchSpec("/tmp/x"))
+        page = await driver.new_page(handle)
+        nav = await driver.goto(page, "https://sample.test/", 5)
+        detected = await challenge.detect(driver, page, nav)
+        assert detected is None
+        assert driver.races == 0
+
+    asyncio.run(_run())
+
+
 def test_cf_clearance_is_not_success() -> None:
     driver = FakeDriver(
         html="<html>_cf_chl_opt</html>",
