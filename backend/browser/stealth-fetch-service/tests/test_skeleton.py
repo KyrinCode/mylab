@@ -19,7 +19,8 @@ from stealth_fetch.driver.patchright_driver import PatchrightDriver
 from stealth_fetch.errors import ErrorCode, ErrorLayer, FetchError, error_layer, http_status_for
 from stealth_fetch.models import BBox, Credentials, FetchRequest, FrameInfo, Job, JobState, Session
 from stealth_fetch.orchestrator import FetchOrchestrator
-from stealth_fetch.novnc import NoVncController
+from stealth_fetch.remote_display import RemoteDisplayController
+from stealth_fetch.session.browser_pool import BrowserHealth
 from stealth_fetch.plugin.registry import PluginRegistry
 from stealth_fetch.session.browser_pool import BrowserPool
 from stealth_fetch.session.manager import SessionManager
@@ -61,10 +62,12 @@ def test_config_defaults_to_local_visible_chrome() -> None:
     assert cfg.runtime.worker_count == 1
     assert cfg.runtime.mode == "local"
     assert cfg.debug.return_cookies is False
-    assert cfg.browser.idle_timeout_s == 600
-    assert cfg.browser.recycle_after_fetches == 300
-    assert cfg.human_input.novnc_bind_host == "127.0.0.1"
-    assert cfg.human_input.novnc_password_required is True
+    assert cfg.browser.recycle_after_fetches is None
+    assert cfg.sessions.one_profile_per_session is True
+    assert cfg.remote_display.bind_host == "127.0.0.1"
+    assert cfg.remote_display.password_required is True
+    assert cfg.remote_display.vnc_enabled is False
+    assert cfg.remote_display.novnc_enabled is False
     docker = config_from_mapping({"runtime": {"mode": "docker"}})
     assert docker.runtime.mode == "docker"
 
@@ -148,7 +151,7 @@ def test_browser_stays_warm_across_fetches() -> None:
     store = MemorySessionStore()
     plugins = PluginRegistry()
     plugins.register(SampleSitePlugin())
-    pool = BrowserPool(driver, idle_timeout_s=600, recycle_after_fetches=300)
+    pool = BrowserPool(driver)
 
     async def _twice() -> None:
         await store.put(
@@ -179,6 +182,75 @@ def test_browser_stays_warm_across_fetches() -> None:
     asyncio.run(_twice())
     assert len(driver.launched) == 1
     assert driver.closed == 0
+    assert pool.health_of("s1") is BrowserHealth.HEALTHY
+
+
+def test_browser_relaunches_after_crash() -> None:
+    html = "<html><body data-logged-in>ok</body></html>"
+    driver = FakeDriver(html=html)
+    store = MemorySessionStore()
+    plugins = PluginRegistry()
+    plugins.register(SampleSitePlugin())
+    pool = BrowserPool(driver)
+
+    async def _crash_then_fetch() -> None:
+        await store.put(
+            Session(
+                session_id="s1",
+                account_id="acct-1",
+                site_id="sample",
+                user_data_dir="/tmp/stealth-fetch-s1",
+                credential_ref="vault/sample/acct-1",
+            )
+        )
+        orchestrator = FetchOrchestrator(
+            driver=driver,
+            sessions=SessionManager(store),
+            plugins=plugins,
+            broker=FakeBroker(),
+            credentials=MemoryCredentialStore(
+                {"vault/sample/acct-1": Credentials(username="u", password="p")}
+            ),
+            challenges=[CloudflareChallengeHandler()],
+            browser_pool=pool,
+        )
+        req = FetchRequest(url="https://sample.test/home", session_id="s1", returns=["html"])
+        first = await orchestrator.fetch(req)
+        assert first.ok
+        driver.alive = False
+        await pool.mark_unhealthy("s1")
+        second = await orchestrator.fetch(req)
+        assert second.ok
+
+    asyncio.run(_crash_then_fetch())
+    assert len(driver.launched) == 2
+    assert pool.health_of("s1") is BrowserHealth.HEALTHY
+
+
+def test_profiles_are_not_shared_across_sessions() -> None:
+    store = MemorySessionStore()
+
+    async def _put_two() -> None:
+        await store.put(
+            Session(
+                session_id="s1",
+                account_id="acct-1",
+                site_id="sample",
+                user_data_dir="/tmp/shared-profile",
+            )
+        )
+        with pytest.raises(FetchError) as exc:
+            await store.put(
+                Session(
+                    session_id="s2",
+                    account_id="acct-2",
+                    site_id="other",
+                    user_data_dir="/tmp/shared-profile",
+                )
+            )
+        assert exc.value.code == ErrorCode.INVALID_REQUEST
+
+    asyncio.run(_put_two())
 
 
 def test_plugin_routes_by_domain_and_blocks_escape() -> None:
@@ -195,16 +267,20 @@ def test_plugin_routes_by_domain_and_blocks_escape() -> None:
     assert result.error_code == ErrorCode.DOMAIN_NOT_ALLOWED
 
 
-def test_novnc_defaults_are_locked_down() -> None:
-    ctl = NoVncController()
+def test_remote_display_defaults_are_locked_down() -> None:
+    ctl = RemoteDisplayController()
     assert ctl.config.bind_host == "127.0.0.1"
     assert ctl.config.password_required is True
     assert ctl.config.view_only_default is True
+    assert ctl.config.vnc_enabled is False
+    assert ctl.config.novnc_enabled is False
+    assert ctl.config.macos_screen_sharing_url == "vnc://localhost:5900"
     ctl.start_on_demand()
-    assert ctl.running is True
+    assert ctl.vnc_running is True
+    assert ctl.novnc_running is False
     assert ctl.view_only is True
     ctl.stop()
-    assert ctl.running is False
+    assert ctl.vnc_running is False
 
 
 class _LoginAwarePlugin(SampleSitePlugin):

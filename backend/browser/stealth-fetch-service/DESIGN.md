@@ -14,7 +14,7 @@
 2. 默认用 Patchright + 真实 Google Chrome（headed、persistent context、`no_viewport=True`、不改 UA / 启动参数）作为浏览器驱动；驱动可替换。
 3. 会话把「一个账号 ↔ 一份持久化 profile ↔ 一条固定出口」绑在一起。家宽默认直连；只有配置了代理池时才给会话绑固定代理。复用 `cf_clearance` 等站点 Cookie，但 Cookie 默认不出服务边界。
 4. 站点差异（登录、被动/主动登录检查、可选抓取钩子）放到插件；插件按域名路由，声明允许域名列表，自己不做 I/O。
-5. 人工输入走 Broker 抽象：本地终端、Webhook / Telegram / Web 表单，以及未知情况回退到按需 noVNC。内部一律是 Job。
+5. 人工输入走 Broker 抽象：本地终端、Webhook / Telegram / Web 表单。`local` 模式直接看 Mac 屏幕；`docker` 模式未知情况回退到按需远程显示。内部一律是 Job。
 6. 凭据放在 fetch service 之外；请求里不出现明文密码。
 7. 先做单 worker 串行，接口和锁模型按以后 N worker 设计。
 8. 主应用可以用任意语言，通过 HTTP 调用。运行模式可在 `local`（macOS 本机 Chrome，窗口可见）和 `docker`（容器内 Chrome + Xvfb）之间切换。
@@ -154,11 +154,13 @@ flowchart LR
   Cfg[runtime.mode]
   Local[local: macOS 本机 Google Chrome 窗口可见]
   Docker[docker: 容器内 Chrome + Xvfb]
-  VNC[noVNC 按需打开]
+  VNC[VNC 按需打开]
+  NoVNC[可选 noVNC]
 
   Cfg -->|默认| Local
   Cfg --> Docker
   Docker --> VNC
+  VNC --> NoVNC
 ```
 
 ### 3.4 组件职责
@@ -208,7 +210,7 @@ backend/browser/stealth-fetch-service/
     plugin/registry.py
     plugin/scope.py
     plugin/context.py
-    novnc.py
+    remote_display.py
     broker/terminal.py
     broker/fake.py
     credentials/memory.py
@@ -243,12 +245,13 @@ class BrowserDriver(Protocol):
 
 `LaunchSpec` 携带：`user_data_dir`、可选 `proxy`、`headed=True`、`channel="chrome"` 或 `executable_path`、`no_viewport=True`、`run_mode`。`cookies()` 只给服务内部做健康观察和调试开关，不进入默认 FetchResult。
 
-浏览器在两次 fetch 之间保持常驻。`BrowserPool` 按 `session_id` 复用 persistent context：
+浏览器在 fetch service 进程存活期间保持常驻。服务是专用进程，不用时由所有者自己停掉或再拉起，**不做空闲超时自动关闭**。`BrowserPool` 按 `session_id` 复用 persistent context：
 
-- 空闲超过 `browser.idle_timeout_s`（默认 600 秒，约 10 分钟）后关闭；
-- 同一 context 完成 `browser.recycle_after_fetches` 次（默认 300）后回收再拉起；
-- `is_alive` 为假时自动 relaunch；
-- 取用和归还仍受每会话锁保护。
+- 健康状态为 `healthy` / `unhealthy` / `relaunching`；
+- `is_alive` 为假，或被标成 `unhealthy`（崩溃或卡住）时自动 relaunch；
+- `browser.recycle_after_fetches` 可选，默认关闭；只有需要抑制内存增长时才设为正整数；
+- 取用和归还仍受每会话锁保护；
+- 服务停止时 `close_all`。
 
 `local` 模式驱动本机已安装的 Google Chrome，窗口可见。`docker` 模式在容器内对 Xvfb 启动 headed Chrome。两种模式都不默认追加 `--window-position`。
 
@@ -441,7 +444,7 @@ stateDiagram-v2
 | `session_id` | 稳定 id |
 | `account_id` | 业务账号标识 |
 | `site_id` | 对应插件 |
-| `user_data_dir` | Chrome profile 路径 |
+| `user_data_dir` | 该站点账号独占的 Chrome profile 路径，不得与其他会话或其他站点共享 |
 | `proxy` | 可选。默认 `null`，表示本机当前出口 |
 | `credential_ref` / `totp_ref` / `imap_ref` | 凭据引用 |
 | `state` | 见第 9 节 |
@@ -450,7 +453,12 @@ stateDiagram-v2
 | `cooldown_until` | 硬拦截后的冷却截止时间 |
 | `cf_clearance_present` | 只记录有无，不把值写入日志 |
 
-绑定不变量：**一会话 ↔ 一固定出口**。默认出口是家宽直连。若以后配置代理池，给会话选定代理后不得在同一 profile 上换出口。家宽 IP 可能因运营商动态分配而变化；一旦发现出口变了，应视为身份变化，重新评估 `cf_clearance`，必要时冷却或重建会话。
+绑定不变量：
+
+- **一个站点账号 / 一个会话 ↔ 一份 persistent profile**。不跨站点、不跨会话共享。
+- **一会话 ↔ 一固定出口**。默认出口是家宽直连。若以后配置代理池，给会话选定代理后不得在同一 profile 上换出口。
+
+家宽 IP 可能因运营商动态分配而变化；一旦发现出口变了，应视为身份变化，重新评估 `cf_clearance`，必要时冷却或重建会话。
 
 ### 6.5 HumanInputRequest / HumanInputResponse
 
@@ -669,7 +677,7 @@ stateDiagram-v2
 - 全局同时只跑一个浏览器任务。
 - 会话锁仍然要实现。保温中的 Chrome 也不能被第二个任务同时使用。
 - 本地 `local` 模式窗口可见，单 worker 也避免多个 Chrome 窗口抢焦点。
-- 每个会话的 persistent context 在空闲超时前保持常驻。
+- 每个会话的 persistent context 在服务进程存活期间保持常驻，不因空闲自动关闭。
 
 以后扩到 N 时，同一 `session_id` 仍必须互斥，限流按 `site_id` 跨 worker 共享。
 
@@ -714,7 +722,6 @@ runtime:
   worker_count: 1
   data_dir: ./data
   hide_window: false          # macOS 移出屏幕未验证，保持关闭
-  novnc_on_demand: true
 
 browser:
   driver: patchright
@@ -723,8 +730,7 @@ browser:
   headed: true
   no_viewport: true
   chrome_args_policy: patchright_default_only
-  idle_timeout_s: 600
-  recycle_after_fetches: 300
+  recycle_after_fetches: null   # 默认关闭
 
 sessions:
   auto_relogin: true
@@ -732,6 +738,7 @@ sessions:
   idle_active_check_minutes: 30
   profile_root: ./data/profiles
   cooldown_s: 1800
+  one_profile_per_session: true
 
 challenge:
   soft_fail_retries: 1
@@ -740,12 +747,17 @@ challenge:
 human_input:
   broker: terminal
   default_timeout_s: 180
+
+remote_display:
+  vnc_enabled: false
   novnc_enabled: false
-  novnc_bind_host: 127.0.0.1
-  novnc_password_required: true
-  novnc_view_only_default: true
-  novnc_auto_stop_s: 300
-  novnc_url: null
+  bind_host: 127.0.0.1
+  vnc_port: 5900
+  novnc_port: 6080
+  password_required: true
+  view_only_default: true
+  auto_stop_s: 300
+  remote_access: ssh_or_tailscale
 
 egress:
   proxy_pool_enabled: false
@@ -758,7 +770,7 @@ debug:
   return_cookies: false
 ```
 
-启动时校验：必须 headed；禁止自定义 UA；`worker_count>1` 第一期拒绝；`runtime.mode` 只能是 `local` 或 `docker`；`hide_window` 必须为 false；`passive_login_check` 必须为 true；noVNC 必须绑定 `127.0.0.1` 且要求密码。
+启动时校验：必须 headed；禁止自定义 UA；`worker_count>1` 第一期拒绝；`runtime.mode` 只能是 `local` 或 `docker`；`hide_window` 必须为 false；`passive_login_check` 必须为 true；`one_profile_per_session` 必须为 true；远程显示必须绑定 `127.0.0.1` 且要求密码；`local` 模式不得启用 VNC / noVNC。
 
 ---
 
@@ -774,14 +786,18 @@ debug:
 - 不默认加 `--window-position`。该做法仍未验证，也和 Patchright「不追加自定义 args」冲突。
 - Broker 默认 `TerminalBroker`。
 - 出口默认就是这台 Mac 的家宽住宅 IP，不配代理。
+- **不需要 VNC**。窗口就在 Mac 屏幕上，直接看、直接点。
 
 ### 13.2 `docker`：容器内 Chrome + Xvfb
 
 - 镜像安装 Google Chrome stable、Xvfb、Python 运行时。
 - Chrome 以 headed 方式连容器内 `DISPLAY`。
-- noVNC 默认关闭。需要人工介入时按需拉起，结束后或超过 `novnc_auto_stop_s` 后停掉。
-- noVNC 只绑定 `127.0.0.1`。远程访问走 SSH tunnel 或 Tailscale，不把端口暴露到公网。
-- 必须设置密码。默认 view-only，要操作浏览器需显式切到 control。
+- 需要看屏幕时，在容器内对 Xvfb 启动 x11vnc，端口只发布到 `127.0.0.1:5900`。
+- macOS 用系统自带的屏幕共享连接：Finder `⌘K`，地址 `vnc://localhost:5900`。
+- 必须设置密码。VNC 服务支持时默认 view-only，要操作浏览器需显式切到 control。
+- 默认关闭，需要人工介入时按需启动，结束后或超过 `remote_display.auto_stop_s` 后停掉。
+- 远程访问走 SSH tunnel 或 Tailscale，不把端口暴露到公网。
+- noVNC 只作为可选入口，供手机或其他设备用浏览器查看，默认关闭。
 - Linux 主机上的 headed + Xvfb 已有 2/2 通过记录。Docker 镜像的文件系统、字体、GPU/软件渲染与那次实验环境不同，**镜像仍需单独复测**。
 
 ### 13.3 Apple Silicon 与 Chrome 架构风险
@@ -804,7 +820,8 @@ debug:
 - Profile 目录权限收紧。
 - 按站点限流。家宽 IP 被打脏会影响所有者自己上网，不只是这一次抓取。
 - 硬拦截后通知所有者，并进入 cooldown。
-- noVNC 能看到已登录浏览器和 OTP 输入，按第 13.2 节的绑定、密码、view-only、按需启停执行。
+- 远程显示能看到已登录浏览器和 OTP 输入，按第 13.2 节的绑定、密码、view-only、按需启停执行。
+- 每个会话独占一份 profile，目录权限收紧。
 
 ---
 
@@ -818,9 +835,10 @@ debug:
 - FakeDriver 编排返回 HTML，且默认 `cookies is None`。
 - Cloudflare 点击点；硬拦截进入 cooldown 且不重试。
 - 示例插件 OTP 路径。
-- 连续两次 fetch 复用同一保温浏览器。
+- 连续两次 fetch 复用同一常驻浏览器；崩溃后自动 relaunch。
 - 按域名路由到插件；越权 URL 返回 `DOMAIN_NOT_ALLOWED`。
-- noVNC 默认绑定本机、要求密码、view-only。
+- 两份会话不得共用同一 `user_data_dir`。
+- 远程显示默认关闭、绑定本机、要求密码、view-only。
 
 ### 15.2 集成测试
 
@@ -832,7 +850,7 @@ debug:
 
 ### 15.3 本骨架的测试
 
-`tests/test_skeleton.py` 覆盖导入、配置默认值、错误分层、假驱动 fetch、硬拦截冷却、OTP 插件、浏览器保温、域名路由和 noVNC 默认策略。
+`tests/test_skeleton.py` 覆盖导入、配置默认值、错误分层、假驱动 fetch、硬拦截冷却、OTP 插件、浏览器常驻与崩溃重启、域名路由、profile 独占和远程显示默认策略。
 
 ---
 
@@ -841,7 +859,7 @@ debug:
 ### 16.1 已拍板
 
 1. **运行模式（已解决）**  
-   所有者主要在 macOS 上跑。配置提供 `local` 与 `docker` 两种模式。`local` 驱动本机 Google Chrome，窗口可见，作为开发/调试默认。`docker` 在容器内跑 Chrome + Xvfb，noVNC 可选、按需打开。  
+   所有者主要在 macOS 上跑。配置提供 `local` 与 `docker` 两种模式。`local` 驱动本机 Google Chrome，窗口可见，作为开发/调试默认，不需要 VNC。`docker` 在容器内跑 Chrome + Xvfb，需要看屏幕时按需开 VNC。  
    依据：日常开发需要看见窗口；无人值守或隔离时再用容器。  
    补充事实：原先 2/2 是在 Linux 机器上 headed + Xvfb 测得的，不是物理显示器。Linux Xvfb 路径已有通过记录；Docker 镜像仍需单独复测。  
    风险：Linux 版 Google Chrome stable 只有 x86_64。Apple Silicon 上的 Docker 需要 Rosetta/amd64 模拟，性能和稳定性待验证。arm64 Chromium 能原生跑，但不是 real Chrome，通过率可能下降。  
@@ -873,26 +891,29 @@ debug:
    依据：每次都打开账户页会放大流量。  
    风险：若跳过被动检查，可能把已掉线页面当成有效内容静默返回。因此被动检查不能关。
 
-8. **浏览器保温（已解决）**  
-   fetch 之间保持 browser / persistent context 常驻，以便更快、保留热 JS 状态、更像真人。空闲超时默认约 10 分钟，超时后关闭。达到 N 次 fetch 后回收，默认几百次，可配置（骨架默认 300）。检测到崩溃则自动 relaunch。每会话锁仍然生效。  
-   依据：每次 launch/close 成本高，也不像持续使用中的真人浏览器。
+8. **浏览器生命周期（已解决，本次修订）**  
+   浏览器在 fetch service 进程存活期间常驻。服务是专用进程，不用时由所有者自己停掉或再启动。取消空闲超时自动关闭。保留崩溃/卡住检测与自动 relaunch，并维护 `healthy` / `unhealthy` / `relaunching` 状态。按 N 次 fetch 回收改为可选，默认关闭，只作为抑制内存增长的配置开关。每会话锁仍然生效。  
+   依据：空闲关闭会丢掉热状态；服务本身已经由所有者控制启停。
 
-9. **插件隔离（已解决）**  
-   插件按域名路由。注册表把 host pattern 映射到插件。每个插件声明允许域名列表，覆盖 SSO / 登录跳转（例如 `accounts.google.com`）。插件只能拿自己的 credential ref 和自己的会话/profile；导航离开允许域会被拒绝或标记。个人自用场景下，进程内插件加作用域限制足够，P1 不做沙箱。  
-   依据：所有者偏好按域名路由；个人实验室不需要先上子进程隔离。
+9. **插件隔离（已确认）**  
+   维持现稿：按域名路由、`allowed_domains`、作用域凭据。插件只能拿自己的 credential ref 和自己的会话/profile；导航离开允许域会被拒绝或标记。个人自用场景下，进程内插件加作用域限制足够，P1 不做沙箱。  
+   依据：所有者确认当前写法可以接受。
 
-10. **noVNC 安全（已解决）**  
-    noVNC 能完整控制持有登录态的浏览器，也能看到 OTP 输入。默认只绑定 `127.0.0.1`；远程访问走 SSH tunnel 或 Tailscale；必须设密码；默认 view-only，要操作需显式切到 control；默认关闭，仅在需要人工介入时按需启动，结束后停止，并带自动停止超时。  
-    依据：这是最高敏感面，不能常开，也不能裸露到非本机地址。第一期不把操作录像列为默认能力。
+10. **远程显示（已解决，本次修订）**  
+    `local` 模式完全不需要 VNC，窗口就在 Mac 屏幕上。`docker` 模式在容器内对 Xvfb 跑 x11vnc，端口只发布到 `127.0.0.1`，必须设密码，macOS 用系统屏幕共享连接（Finder `⌘K`，`vnc://localhost:5900`）。noVNC 改为可选，只在需要用手机或其他设备的浏览器查看时打开，默认关闭。VNC 服务支持时默认 view-only；按需启停；远程访问走 SSH tunnel 或 Tailscale。配置从 `novnc` 改名为通用的 `remote_display`，下面分 vnc / novnc 选项。  
+    依据：本机调试直接看窗口；容器场景优先用系统 VNC 客户端，而不是先上 noVNC。
+
+11. **Profile 归属（已解决）**  
+    每个站点账号（每个会话）独占一份 persistent profile，不跨站点共享。  
+    依据：跨站共享会把 Cookie、登录态和指纹搅在一起，也破坏「一会话一身份」。
 
 ### 16.2 仍开放
 
-1. **多站点同一 Chrome profile**：本设计禁止。是否有跨站同一账号的真实需求？
-2. **法律与站点条款**：具体站点是否允许自动化，由使用方判断。
-3. **Camoufox / 云浏览器**：何时值得再测？
-4. **Kitesurf 类托管浏览器**：是否在驱动层明确拒绝带 Worker / Bot Auth 特征的远程浏览器？
-5. **Docker 镜像复测、Apple Silicon amd64 模拟、家宽 IP 变更检测**：已记录为风险，需要后续实验数据。
-6. **noVNC 操作是否录像**：安全默认已定，录像仍可后议。
+1. **法律与站点条款**：具体站点是否允许自动化，由使用方判断。
+2. **Camoufox / 云浏览器**：何时值得再测？
+3. **Kitesurf 类托管浏览器**：是否在驱动层明确拒绝带 Worker / Bot Auth 特征的远程浏览器？
+4. **Docker 镜像复测、Apple Silicon amd64 模拟、家宽 IP 变更检测**：已记录为风险，需要后续实验数据。
+5. **远程显示操作是否录像**：安全默认已定，录像仍可后议。
 
 ---
 
@@ -902,15 +923,15 @@ debug:
 |---|---|---|
 | P0 本 PR | 设计文档 + 接口骨架 + 假驱动测试 | 文档可评审；`pytest` 通过 |
 | P1 驱动与挑战 | PatchrightDriver、Cloudflare 软/硬失败、保温池、`local` 与 `docker` 模式、Docker 镜像复测 | 在目标部署形态下记录通过率；连续 fetch 复用同一 context |
-| P2 会话 | profile 落盘、默认家宽出口、可选固定代理、锁、被动/主动登录检查、cooldown、`cf_clearance` 复用 | 第二次 fetch 不再点挑战（在有效期内） |
+| P2 会话 | 每会话独占 profile 落盘、默认家宽出口、可选固定代理、锁、被动/主动登录检查、cooldown、`cf_clearance` 复用 | 第二次 fetch 不再点挑战（在有效期内） |
 | P3 插件与登录 | 按域名路由、允许域与凭据作用域、一个真实自有账号站点、CredentialStore、TerminalBroker、TOTP 捷径、Job `needs_input` | 登录后能抓需登录页；越权域被拒绝 |
-| P4 远程人工 | Webhook 或 Telegram、失败截图、按需 noVNC（本机绑定、密码、默认只读） | 超过 `sync_wait_s` 后可轮询并提交输入 |
+| P4 远程人工 | Webhook 或 Telegram、失败截图、docker 模式按需 VNC（本机绑定、密码、默认只读），noVNC 可选 | 超过 `sync_wait_s` 后可轮询并提交输入 |
 | P5 多 worker | N&gt;1、按会话互斥、按站点限流 | 两会话并行、同会话仍串行 |
 
 ---
 
 ## 18. 骨架与设计的对应关系
 
-骨架已跟上本次拍板：`RunMode`、`Job`、两层错误码、默认不回传 Cookie、硬拦截 cooldown、被动登录检查、配置默认 `local`、浏览器保温池、按域名路由与作用域、noVNC 默认策略。
+骨架已跟上本次拍板：`RunMode`、`Job`、两层错误码、默认不回传 Cookie、硬拦截 cooldown、被动登录检查、配置默认 `local`、服务存活期间常驻的浏览器池、按域名路由与作用域、每会话独占 profile、`remote_display` 默认策略。
 
-骨架未实现：真 Chrome、真挑战点击与 reload 重试、完整 FastAPI 进程、真实 vault、真实 Telegram、家宽 IP 变更检测、真正拉起 noVNC 进程。这些留到 P1–P4。
+骨架未实现：真 Chrome、真挑战点击与 reload 重试、完整 FastAPI 进程、真实 vault、真实 Telegram、家宽 IP 变更检测、真正拉起 VNC / noVNC 进程。这些留到 P1–P4。

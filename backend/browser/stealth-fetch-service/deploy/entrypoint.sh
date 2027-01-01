@@ -11,11 +11,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# noVNC 默认关闭。需要人工介入时由服务按需拉起，结束后或超时后停掉。
-# 必须绑定 127.0.0.1，远程只走 SSH tunnel 或 Tailscale；必须设密码；默认 view-only。
-# if [ "${NOVNC_ON_DEMAND:-false}" = "true" ]; then
-#   x11vnc -display ":${DISPLAY_NUM}" -localhost -rfbauth /run/novnc.pass -viewonly -rfbport 5900 &
-#   websockify --web /usr/share/novnc 127.0.0.1:6080 localhost:5900 &
+# docker 模式按需启动远程显示。默认关闭。
+# VNC 只发布到 127.0.0.1:5900，macOS 用 Finder ⌘K 打开 vnc://localhost:5900。
+# 必须设密码；默认 view-only；远程访问走 SSH tunnel 或 Tailscale。
+# noVNC 仅在需要用手机或其他设备的浏览器查看时再开，默认关闭。
+# if [ "${REMOTE_DISPLAY_ON_DEMAND:-false}" = "true" ]; then
+#   x11vnc -display ":${DISPLAY_NUM}" -localhost -rfbauth /run/vnc.pass -viewonly -rfbport 5900 &
+#   if [ "${NOVNC_ENABLED:-false}" = "true" ]; then
+#     websockify --web /usr/share/novnc 127.0.0.1:6080 localhost:5900 &
+#   fi
 # fi
 
 echo "stealth-fetch-service skeleton: Chrome+Xvfb image sketch only" >&2

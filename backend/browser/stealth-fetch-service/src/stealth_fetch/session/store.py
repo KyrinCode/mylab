@@ -17,6 +17,12 @@ class MemorySessionStore:
             raise FetchError(ErrorCode.SESSION_NOT_FOUND, f"unknown session: {session_id}") from exc
 
     async def save(self, session: Session) -> None:
+        for other in self._items.values():
+            if other.session_id != session.session_id and other.user_data_dir == session.user_data_dir:
+                raise FetchError(
+                    ErrorCode.INVALID_REQUEST,
+                    "persistent profile cannot be shared across sessions or sites",
+                )
         self._items[session.session_id] = session
 
     async def put(self, session: Session) -> None:

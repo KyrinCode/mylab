@@ -21,9 +21,9 @@
 - 抓取身份必须由自托管服务掌握。Cloudflare Kitesurf 这类 Workers agent browser 过不了 Turnstile：`challenges.cloudflare.com` 对挑战脚本返回 403，请求带 `CF-Worker` 与 Web Bot Auth 签名头。
 - 默认驱动应是 Patchright headed + 真实 Chrome，而不是 headless 或当前测过的其他栈。
 - fetch service 默认只返回 HTML / 截图；Cookie 留在服务边界内，业务解析留在主应用。
-- 一个账号绑定一份 persistent profile 和一条固定出口。家宽默认直连；凭据只通过 ref 在登录时读取。
-- 运行模式可在 macOS `local`（本机 Chrome，窗口可见）和 `docker`（Chrome + Xvfb）之间切换。
-- 浏览器在 fetch 之间保温；插件按域名路由并限制允许域；noVNC 默认关闭且只绑本机。
+- 一个站点账号 / 一个会话独占一份 persistent profile 和一条固定出口。家宽默认直连；凭据只通过 ref 在登录时读取。
+- 运行模式可在 macOS `local`（本机 Chrome，窗口可见，不用 VNC）和 `docker`（Chrome + Xvfb）之间切换。
+- 浏览器在服务进程存活期间常驻；插件按域名路由并限制允许域；docker 模式按需开 VNC，noVNC 可选。
 
 实测记录（2027-01-01，机房 IP，无代理，每项 2 次）：
 

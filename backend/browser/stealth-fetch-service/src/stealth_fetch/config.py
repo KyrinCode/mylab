@@ -25,7 +25,6 @@ class RuntimeConfig:
     worker_count: int = 1
     data_dir: str = "./data"
     hide_window: bool = False
-    novnc_on_demand: bool = True
 
 
 @dataclass
@@ -36,8 +35,7 @@ class BrowserConfig:
     headed: bool = True
     no_viewport: bool = True
     chrome_args_policy: str = "patchright_default_only"
-    idle_timeout_s: float = 600.0
-    recycle_after_fetches: int = 300
+    recycle_after_fetches: int | None = None
 
 
 @dataclass
@@ -47,6 +45,7 @@ class SessionsConfig:
     idle_active_check_minutes: float = 30.0
     profile_root: str = "./data/profiles"
     cooldown_s: float = 1800.0
+    one_profile_per_session: bool = True
 
 
 @dataclass
@@ -65,12 +64,19 @@ class ChallengeConfig:
 class HumanInputConfig:
     broker: str = "terminal"
     default_timeout_s: float = 180.0
+
+
+@dataclass
+class RemoteDisplayConfig:
+    vnc_enabled: bool = False
     novnc_enabled: bool = False
-    novnc_bind_host: str = "127.0.0.1"
-    novnc_password_required: bool = True
-    novnc_view_only_default: bool = True
-    novnc_auto_stop_s: float = 300.0
-    novnc_url: str | None = None
+    bind_host: str = "127.0.0.1"
+    vnc_port: int = 5900
+    novnc_port: int = 6080
+    password_required: bool = True
+    view_only_default: bool = True
+    auto_stop_s: float = 300.0
+    remote_access: str = "ssh_or_tailscale"
 
 
 @dataclass
@@ -110,6 +116,7 @@ class AppConfig:
     queue: QueueConfig = field(default_factory=QueueConfig)
     challenge: ChallengeConfig = field(default_factory=ChallengeConfig)
     human_input: HumanInputConfig = field(default_factory=HumanInputConfig)
+    remote_display: RemoteDisplayConfig = field(default_factory=RemoteDisplayConfig)
     credentials: CredentialsConfig = field(default_factory=CredentialsConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
     rate_limit: RateLimitConfig = field(default_factory=RateLimitConfig)
@@ -143,17 +150,30 @@ class AppConfig:
             )
         if self.challenge.soft_fail_retries < 0:
             raise FetchError(ErrorCode.INVALID_REQUEST, "soft_fail_retries must be >= 0")
-        if self.browser.idle_timeout_s <= 0:
-            raise FetchError(ErrorCode.INVALID_REQUEST, "browser.idle_timeout_s must be positive")
-        if self.browser.recycle_after_fetches <= 0:
-            raise FetchError(ErrorCode.INVALID_REQUEST, "browser.recycle_after_fetches must be positive")
-        if self.human_input.novnc_bind_host != "127.0.0.1":
+        if self.browser.recycle_after_fetches is not None and self.browser.recycle_after_fetches <= 0:
             raise FetchError(
                 ErrorCode.INVALID_REQUEST,
-                "noVNC must bind to 127.0.0.1; remote access uses SSH tunnel or Tailscale",
+                "browser.recycle_after_fetches must be positive when enabled",
             )
-        if not self.human_input.novnc_password_required:
-            raise FetchError(ErrorCode.INVALID_REQUEST, "noVNC password is required")
+        if not self.sessions.one_profile_per_session:
+            raise FetchError(
+                ErrorCode.INVALID_REQUEST,
+                "each site account / session must keep its own persistent profile",
+            )
+        if self.remote_display.bind_host != "127.0.0.1":
+            raise FetchError(
+                ErrorCode.INVALID_REQUEST,
+                "remote display must bind to 127.0.0.1; remote access uses SSH tunnel or Tailscale",
+            )
+        if not self.remote_display.password_required:
+            raise FetchError(ErrorCode.INVALID_REQUEST, "VNC password is required")
+        if self.runtime.mode == RunMode.LOCAL.value and (
+            self.remote_display.vnc_enabled or self.remote_display.novnc_enabled
+        ):
+            raise FetchError(
+                ErrorCode.INVALID_REQUEST,
+                "local mode uses the Mac screen and does not start VNC",
+            )
         if self.debug.return_cookies and self.runtime.mode == RunMode.DOCKER.value:
             # 允许，但仍默认关闭；这里只提醒调用方这是调试开关。
             pass
