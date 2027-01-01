@@ -1,4 +1,4 @@
-"""一次 fetch 的编排。全局一把锁，作业记在内存里。"""
+"""单 worker 作业队列。API 只入队和等待。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,21 @@ from uuid import uuid4
 
 from stealth_fetch.cloudflare import CloudflareChallenge
 from stealth_fetch.credentials import CredentialStore
-from stealth_fetch.driver import BrowserDriver
-from stealth_fetch.errors import ErrorCode, FetchError, error_layer
-from stealth_fetch.models import FetchRequest, FetchResult, Job, JobState, SessionState
-from stealth_fetch.plugins import PluginRegistry, RuntimePluginContext
+from stealth_fetch.driver import BrowserCrash, BrowserDriver
+from stealth_fetch.errors import ErrorCode, FetchError, PluginError, error_layer, http_status_for
+from stealth_fetch.models import (
+    AttemptStats,
+    ChallengeResult,
+    FetchRequest,
+    FetchResult,
+    Job,
+    JobState,
+    LoginState,
+    NavigationInfo,
+    SessionState,
+    transition_job,
+)
+from stealth_fetch.plugins import PluginRegistry, RuntimePluginContext, resolve_login_state
 from stealth_fetch.session import SessionManager
 
 log = logging.getLogger("stealth_fetch")
@@ -30,6 +41,10 @@ class FetchService:
         challenge: CloudflareChallenge | None = None,
         sync_wait_s: float = 25.0,
         human_input_timeout_s: float = 180.0,
+        fetch_timeout_s: float = 90.0,
+        job_ttl_s: float = 3600.0,
+        queue_size: int = 32,
+        max_body_bytes: int = 5_000_000,
     ) -> None:
         self.driver = driver
         self.sessions = sessions
@@ -38,106 +53,194 @@ class FetchService:
         self.challenge = challenge or CloudflareChallenge()
         self.sync_wait_s = sync_wait_s
         self.human_input_timeout_s = human_input_timeout_s
+        self.fetch_timeout_s = fetch_timeout_s
+        self.job_ttl_s = job_ttl_s
+        self.queue_size = queue_size
+        self.max_body_bytes = max_body_bytes
         self.jobs: dict[str, Job] = {}
-        self._lock = asyncio.Lock()
-        self._last_plugin_fetch: dict[str, float] = {}
+        self._queued: list[str] = []
+        self._next_allowed: dict[str, float] = {}
+        self._wake = asyncio.Event()
+        self._worker_task: asyncio.Task[None] | None = None
+        self._stopping = False
+
+    async def start(self) -> None:
+        if self._worker_task is None:
+            self._stopping = False
+            self._worker_task = asyncio.create_task(self._worker())
+
+    async def stop(self) -> None:
+        self._stopping = True
+        self._wake.set()
+        if self._worker_task is not None:
+            await self._worker_task
+            self._worker_task = None
+        await self.sessions.close_all()
 
     def get_job(self, job_id: str) -> Job:
+        self._cleanup()
         try:
             return self.jobs[job_id]
         except KeyError as exc:
             raise FetchError(ErrorCode.INVALID_REQUEST, f"unknown job: {job_id}") from exc
 
-    def submit_input(self, job_id: str, value: str) -> Job:
+    def list_jobs(self, state: JobState | None = None) -> list[Job]:
+        self._cleanup()
+        jobs = list(self.jobs.values())
+        if state is not None:
+            jobs = [job for job in jobs if job.state is state]
+        return jobs
+
+    def submit_input(self, job_id: str, input_request_id: str, value: str) -> Job:
         job = self.get_job(job_id)
-        if job.state is not JobState.NEEDS_INPUT or job.waiter is None:
-            raise FetchError(ErrorCode.INVALID_REQUEST, "job is not waiting for input")
-        if not job.waiter.done():
-            job.waiter.set_result(value)
-        job.state = JobState.RUNNING
-        job.human_input = None
+        current = job.human_input
+        if (
+            job.state is not JobState.NEEDS_INPUT
+            or job.waiter is None
+            or current is None
+            or current.input_request_id != input_request_id
+        ):
+            raise FetchError(ErrorCode.INPUT_CONFLICT, "input_request_id mismatch or stale")
+        if job.waiter.done():
+            raise FetchError(ErrorCode.INPUT_CONFLICT, "input already submitted")
+        job.waiter.set_result(value)
         return job
 
     async def fetch(self, request: FetchRequest) -> Job:
+        await self.start()
         request.validate()
-        job = Job(job_id=str(uuid4()), request=request)
+        session = self.sessions.get(request.session_id)
+        self.plugins.bind(request.url, session.site_id)
+        self._cleanup()
+        active = [job for job in self.jobs.values() if job.state in {JobState.QUEUED, JobState.RUNNING, JobState.NEEDS_INPUT}]
+        if len(active) >= self.queue_size:
+            raise FetchError(ErrorCode.OVERLOADED, "job queue is full")
+        job = Job(
+            job_id=str(uuid4()),
+            request=request,
+            site_id=session.site_id,
+            settled=asyncio.Event(),
+        )
         self.jobs[job.job_id] = job
-        asyncio.create_task(self._run(job))
+        self._queued.append(job.job_id)
+        self._wake.set()
         try:
-            await asyncio.wait_for(self._wait_until_settled(job), timeout=self.sync_wait_s)
+            await asyncio.wait_for(self._wait_sync(job), timeout=self.sync_wait_s)
         except TimeoutError:
             pass
         return job
 
-    async def _wait_until_settled(self, job: Job) -> None:
-        while job.state in {JobState.RUNNING, JobState.NEEDS_INPUT}:
-            if job.state is JobState.NEEDS_INPUT:
+    async def _wait_sync(self, job: Job) -> None:
+        while job.state in {JobState.QUEUED, JobState.RUNNING}:
+            assert job.settled is not None
+            job.settled.clear()
+            if job.state not in {JobState.QUEUED, JobState.RUNNING}:
                 return
-            await asyncio.sleep(0.01)
+            await job.settled.wait()
+
+    async def _worker(self) -> None:
+        while not self._stopping:
+            job = self._pick_job()
+            if job is None:
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=0.05)
+                except TimeoutError:
+                    pass
+                continue
+            self._queued.remove(job.job_id)
+            await self._run(job)
+
+    def _pick_job(self) -> Job | None:
+        now = time.monotonic()
+        for job_id in self._queued:
+            job = self.jobs[job_id]
+            ready_at = self._next_allowed.get(job.site_id, 0.0)
+            if ready_at <= now:
+                return job
+        return None
 
     async def _run(self, job: Job) -> None:
         started = time.perf_counter()
-        request = job.request
+        transition_job(job, JobState.RUNNING)
+        self._signal(job)
         try:
-            if self._lock.locked():
-                raise FetchError(ErrorCode.SESSION_LOCKED, "another fetch is running")
-            async with self._lock:
-                result = await self._execute(job)
-        except FetchError as exc:
-            log.warning("fetch failed job=%s code=%s", job.job_id, exc.code.value)
+            result = await asyncio.wait_for(self._execute_with_retry(job), timeout=self.fetch_timeout_s)
+        except Exception as exc:
+            code, message = map_exception(exc)
+            log.warning("fetch failed job=%s code=%s", job.job_id, code.value)
             result = FetchResult.failure(
                 job_id=job.job_id,
-                session_id=request.session_id,
-                code=exc.code,
-                message=exc.message,
+                session_id=job.request.session_id,
+                code=code,
+                message=message,
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
-                screenshot_ref=f"{job.job_id}.png",
             )
+            try:
+                session = self.sessions.get(job.request.session_id, check_cooldown=False)
+                self.sessions.mark_failure(session)
+            except FetchError:
+                pass
         job.result = result
-        if result.ok:
-            job.state = JobState.DONE
-        elif result.error_code is ErrorCode.HUMAN_INPUT_TIMEOUT:
-            job.state = JobState.EXPIRED
-        else:
-            job.state = JobState.FAILED
+        plugin = self.plugins.get(job.site_id)
+        self._next_allowed[job.site_id] = time.monotonic() + max(plugin.min_interval_s, 0.0)
+        transition_job(job, JobState.SUCCEEDED if result.ok else JobState.FAILED)
+        self._signal(job)
+
+    async def _execute_with_retry(self, job: Job) -> FetchResult:
+        try:
+            return await self._execute(job)
+        except BrowserCrash:
+            await self.sessions.mark_browser_unhealthy(job.request.session_id)
+            try:
+                return await self._execute(job)
+            except BrowserCrash as exc:
+                raise FetchError(ErrorCode.BROWSER_CRASHED, str(exc)) from exc
 
     async def _execute(self, job: Job) -> FetchResult:
         started = time.perf_counter()
         request = job.request
+        stats = AttemptStats()
         session = self.sessions.get(request.session_id)
-        plugin = self.plugins.route(request.url, session.site_id)
-        await self._respect_interval(plugin.site_id, plugin.min_interval_s)
+        plugin = self.plugins.bind(request.url, session.site_id)
         handle = await self.sessions.acquire_browser(session)
+        page = await self.driver.new_page(handle)
         try:
             ctx = RuntimePluginContext(
                 session=session,
                 driver=self.driver,
-                handle=handle,
+                page=page,
                 credentials=self.credentials,
                 job=job,
+                human_input_timeout_s=self.human_input_timeout_s,
             )
-            nav = await self.driver.goto(handle, request.url, request.timeout_s)
-            await self._clear_challenge(handle, request)
-            html = await self.driver.content(handle)
-            logged_in = plugin.passive_logged_in(final_url=nav.final_url, html=html)
-            if logged_in is False or session.state is SessionState.NEEDS_LOGIN:
+            nav = await self.driver.goto(page, request.url, request.timeout_s)
+            self._ensure_html(nav)
+            nav = await self._after_nav(page, request, nav, stats)
+            html = await self._read_html(page)
+            login_state = resolve_login_state(plugin, nav.final_url, html)
+            if login_state is not LoginState.LOGGED_IN or session.state is SessionState.NEEDS_LOGIN:
                 self.sessions.mark_needs_login(session)
-                outcome = await plugin.login(ctx)
+                try:
+                    outcome = await plugin.login(ctx)
+                except FetchError:
+                    raise
+                except Exception as exc:
+                    raise PluginError(str(exc)) from exc
                 if not outcome.ok:
-                    raise FetchError(
-                        outcome.error_code or ErrorCode.LOGIN_REQUIRED,
-                        outcome.message or "login failed",
-                    )
-                self.sessions.mark_ready(session)
-                nav = await self.driver.goto(handle, request.url, request.timeout_s)
-                await self._clear_challenge(handle, request)
-                html = await self.driver.content(handle)
-                if plugin.passive_logged_in(final_url=nav.final_url, html=html) is False:
+                    raise FetchError(ErrorCode.LOGIN_REQUIRED, outcome.reason or "login failed")
+                stats.relogged = True
+                nav = await self.driver.goto(page, request.url, request.timeout_s)
+                self._ensure_html(nav)
+                nav = await self._after_nav(page, request, nav, stats)
+                html = await self._read_html(page)
+                login_state = resolve_login_state(plugin, nav.final_url, html)
+                if login_state is not LoginState.LOGGED_IN:
                     raise FetchError(ErrorCode.LOGIN_REQUIRED, "still logged out after login")
-            screenshot = await self.driver.screenshot(handle) if request.want_screenshot else None
-            session.last_fetch_at = datetime.now(timezone.utc)
+                self.sessions.mark_ready(session)
+            screenshot = await self.driver.screenshot(page) if request.want_screenshot else None
             session.fetch_count += 1
-            self._last_plugin_fetch[plugin.site_id] = time.monotonic()
+            self.sessions.mark_ready(session)
             return FetchResult(
                 ok=True,
                 job_id=job.job_id,
@@ -146,59 +249,100 @@ class FetchService:
                 html=html,
                 screenshot_png=screenshot,
                 target_status=nav.status,
+                login_state=login_state.value,
+                stats=stats,
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
             )
-        except FetchError:
-            try:
-                shot = await self.driver.screenshot(handle)
-                log.info("saved failure screenshot for job %s (%d bytes)", job.job_id, len(shot))
-            except Exception:
-                log.exception("failed to capture screenshot")
-            raise
-        except Exception as exc:
-            raise FetchError(ErrorCode.INTERNAL, str(exc)) from exc
         finally:
+            await self.driver.close_page(page)
             await self.sessions.release_browser(session.session_id)
 
-    async def _respect_interval(self, site_id: str, min_interval_s: float) -> None:
-        last = self._last_plugin_fetch.get(site_id)
-        if last is None or min_interval_s <= 0:
-            return
-        wait = min_interval_s - (time.monotonic() - last)
-        if wait > 0:
-            await asyncio.sleep(wait)
+    async def _after_nav(
+        self, page: object, request: FetchRequest, nav: NavigationInfo, stats: AttemptStats
+    ) -> NavigationInfo:
+        if request.wait_for:
+            await self.driver.wait_for_selector(page, request.wait_for, request.wait_timeout_s)  # type: ignore[arg-type]
+        outcome = await self._clear_challenge(page, nav, stats)
+        if outcome is ChallengeResult.BLOCKED:
+            session = self.sessions.get(request.session_id, check_cooldown=False)
+            self.sessions.enter_cooldown(session)
+            raise FetchError(ErrorCode.BLOCKED, "cloudflare blocked")
+        if outcome is ChallengeResult.FAILED:
+            raise FetchError(ErrorCode.CHALLENGE_FAILED, "challenge not cleared")
+        if outcome is ChallengeResult.PASSED:
+            nav = NavigationInfo(
+                final_url=await self.driver.current_url(page),  # type: ignore[arg-type]
+                status=nav.status,
+                headers=nav.headers,
+                content_type=nav.content_type,
+            )
+        return nav
 
-    async def _clear_challenge(self, handle: object, request: FetchRequest) -> None:
-        detection = await self.challenge.detect(self.driver, handle)  # type: ignore[arg-type]
+    async def _clear_challenge(
+        self, page: object, nav: NavigationInfo, stats: AttemptStats
+    ) -> ChallengeResult:
+        detection = await self.challenge.detect(self.driver, page, nav)  # type: ignore[arg-type]
         if detection is None:
-            return
-        outcome = await self.challenge.resolve(self.driver, handle, detection)  # type: ignore[arg-type]
-        if outcome.cleared:
-            return
-        if outcome.fail_kind == "hard" or outcome.error_code is ErrorCode.BLOCKED:
-            session = self.sessions.get(request.session_id, check_cooldown=False)
-            self.sessions.enter_cooldown(session)
-            raise FetchError(ErrorCode.BLOCKED, outcome.message or "blocked")
-        await asyncio.sleep(0)  # skeleton: real driver waits before reload
-        await self.driver.reload(handle, request.timeout_s)  # type: ignore[arg-type]
-        detection = await self.challenge.detect(self.driver, handle)  # type: ignore[arg-type]
+            return ChallengeResult.NONE
+        stats.challenge_seen = True
+        result = await self.challenge.resolve(self.driver, page, detection, nav)  # type: ignore[arg-type]
+        if result is ChallengeResult.PASSED:
+            stats.challenge_outcome = result.value
+            return result
+        if result is ChallengeResult.BLOCKED:
+            stats.challenge_outcome = result.value
+            return result
+        stats.attempts = 2
+        await self.driver.reload(page, 30.0)  # type: ignore[arg-type]
+        detection = await self.challenge.detect(self.driver, page, nav)  # type: ignore[arg-type]
         if detection is None:
-            return
-        outcome = await self.challenge.resolve(self.driver, handle, detection)  # type: ignore[arg-type]
-        if outcome.cleared:
-            return
-        if outcome.fail_kind == "hard" or outcome.error_code is ErrorCode.BLOCKED:
-            session = self.sessions.get(request.session_id, check_cooldown=False)
-            self.sessions.enter_cooldown(session)
-            raise FetchError(ErrorCode.BLOCKED, outcome.message or "blocked")
-        raise FetchError(ErrorCode.CHALLENGE_FAILED, outcome.message or "challenge failed")
+            stats.challenge_outcome = ChallengeResult.PASSED.value
+            return ChallengeResult.PASSED
+        result = await self.challenge.resolve(self.driver, page, detection, nav)  # type: ignore[arg-type]
+        stats.challenge_outcome = result.value
+        return result
+
+    def _ensure_html(self, nav: NavigationInfo) -> None:
+        if nav.content_type and "html" not in nav.content_type.lower():
+            raise FetchError(ErrorCode.UNSUPPORTED_CONTENT, f"unsupported content type: {nav.content_type}")
+
+    async def _read_html(self, page: object) -> str:
+        html = await self.driver.content(page)  # type: ignore[arg-type]
+        if len(html.encode("utf-8")) > self.max_body_bytes:
+            raise FetchError(ErrorCode.UNSUPPORTED_CONTENT, "body exceeds max_body_bytes")
+        return html
+
+    def _cleanup(self) -> None:
+        now = datetime.now(timezone.utc)
+        expired = [
+            job_id
+            for job_id, job in self.jobs.items()
+            if job.state in {JobState.SUCCEEDED, JobState.FAILED}
+            and (now - job.updated_at).total_seconds() > self.job_ttl_s
+        ]
+        for job_id in expired:
+            self.jobs.pop(job_id, None)
+
+    def _signal(self, job: Job) -> None:
+        if job.settled is not None:
+            job.settled.set()
+
+
+def map_exception(exc: BaseException) -> tuple[ErrorCode, str]:
+    if isinstance(exc, FetchError):
+        return exc.code, exc.message
+    if isinstance(exc, PluginError):
+        return ErrorCode.PLUGIN_ERROR, str(exc)
+    if isinstance(exc, BrowserCrash):
+        return ErrorCode.BROWSER_CRASHED, str(exc)
+    if isinstance(exc, TimeoutError):
+        return ErrorCode.TIMEOUT, "fetch timed out"
+    return ErrorCode.INTERNAL, str(exc)
 
 
 def job_http_status(job: Job) -> int:
-    if job.state in {JobState.RUNNING, JobState.NEEDS_INPUT}:
+    if job.state in {JobState.QUEUED, JobState.RUNNING, JobState.NEEDS_INPUT}:
         return 202
     if job.result and job.result.error_code and error_layer(job.result.error_code).value == "service":
-        from stealth_fetch.errors import http_status_for
-
         return http_status_for(job.result.error_code)
     return 200

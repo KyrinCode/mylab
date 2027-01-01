@@ -186,3 +186,48 @@
 3. 补会话注册、幂等、Job 清理、失败截图落盘。
 4. 再实现 Patchright、等待条件、Cloudflare 复检。
 5. Docker / Apple Silicon 单独实测，不和功能开发混在一次结论里。
+
+---
+
+## Resolution
+
+所有者已批准按下列方式处理。未列入批准范围的项标为仍开放。
+
+| 发现 | 处理 |
+|---|---|
+| P0.1 全局锁与 `ask_human` | 改为有界队列 + 单 worker。API 只入队。队列满 503。`needs_input` 继续占用 worker，文档写明。 |
+| P0.2 `FetchClient.wait()` | 遇到 `needs_input` 立即返回。 |
+| P0.3 `passive_logged_in is None` | 改为 `LoginState`。`UNKNOWN` 视为未登录，除非 URL 在 `public_paths`。模板抛 `NotImplementedError`。 |
+| P0.4 点击即通过 | 改为 detect → click → wait → re-detect。 |
+| P0.5 登录失败变 500 | 登录失败和缺凭据固定为 `LOGIN_REQUIRED`。 |
+| 等人工输入时其他请求 | 其他 fetch 入队；`GET` / `input` 不经过 worker。 |
+| Job 表只增不删 | 已结束 Job 按 `job_ttl_s` 清理。 |
+| 重启丢 Job | 接受。冷却和会话状态写入 SQLite。 |
+| 无幂等键 | 仍开放。 |
+| `create_task` 未保存 | worker 任务挂在 `FetchService` 上。 |
+| 失败截图不落盘 | 仍开放。骨架仍只在内存里截图。 |
+| 作业中途崩溃 | 映射为崩溃，relaunch 后自动重试一次，再失败为 `BROWSER_CRASHED`。 |
+| 卡住检测 | 增加 `fetch_timeout_s` 看门狗。 |
+| Chrome 升级 | 仍开放。 |
+| SingletonLock / 系统 profile | 拒绝系统默认目录；profile 必须在 `profile_root` 下；目录文件锁。 |
+| 专用 profile | 保持每会话一份。 |
+| 登录失败状态边 | 状态机补上 `needs_login → needs_login`。 |
+| cooldown 只在内存 | 写入 SQLite。 |
+| Cloudflare 文案检测 | 改为结构信号；区分 widget / interstitial；不把 `cf_clearance` 当成功。 |
+| 路由表述 | 改为 `session_id → site_id`；域名只校验 URL 归属。 |
+| 重复 `site_id` | 注册时拒绝。 |
+| 错误表 | 按新合同更新；补 `PLUGIN_ERROR` / `BROWSER_CRASHED` / `UNSUPPORTED_CONTENT`。 |
+| 无 token / input 可抢答 | 绑 127.0.0.1 + bearer token；input 必须带 `input_request_id`。 |
+| 凭据文件权限 | 非 0600 拒绝。 |
+| CLI 不走 HTTP | `input` 经 `FetchClient` 轮询。 |
+| 缺少 `wait_for` / 非 HTML | 恢复可选 `wait_for`；非 HTML 与超大正文报错。 |
+| 限速在锁里 sleep | worker 按 `next_allowed_at` 挑选就绪 Job。 |
+| Docker / Apple Silicon | 仍开放，需实测。 |
+| 测试缺口 | 补了排队、`needs_input`、未知登录态、点击后复检等合同测试。 |
+| 会话注册 API | 增加 `POST/GET /v1/sessions`。 |
+| 页内点击 / 翻页 | 仍开放，超出本轮 fetch 合同。 |
+| CLI 无 list jobs | 增加 `GET /v1/jobs` 供 CLI 发现 `needs_input`。 |
+| 插件 timeout 覆盖服务默认 | `ask_human` 默认用 `human_input_timeout_s`。 |
+| Dockerfile noVNC 注释 | 已删。 |
+| 配置不解析 YAML | `load_config` 解析 YAML。 |
+| 家宽 IP 变更、站点 ToS | 仍开放。 |

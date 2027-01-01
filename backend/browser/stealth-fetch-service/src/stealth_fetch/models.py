@@ -11,7 +11,7 @@ from typing import Any, Literal
 from stealth_fetch.errors import ErrorCode, FetchError, is_retryable
 
 HumanInputKind = Literal["text", "confirm"]
-ChallengeFailKind = Literal["soft", "hard"]
+ChallengeKind = Literal["interstitial", "widget", "hard_block"]
 
 _FORBIDDEN_REQUEST_KEYS = frozenset(
     {"password", "passwd", "otp", "cookie", "cookies", "user_agent", "proxy"}
@@ -19,17 +19,50 @@ _FORBIDDEN_REQUEST_KEYS = frozenset(
 
 
 class JobState(str, Enum):
+    QUEUED = "queued"
     RUNNING = "running"
     NEEDS_INPUT = "needs_input"
-    DONE = "done"
+    SUCCEEDED = "succeeded"
     FAILED = "failed"
-    EXPIRED = "expired"
 
 
 class SessionState(str, Enum):
     READY = "ready"
     NEEDS_LOGIN = "needs_login"
     COOLDOWN = "cooldown"
+
+
+class LoginState(str, Enum):
+    LOGGED_IN = "logged_in"
+    LOGGED_OUT = "logged_out"
+    UNKNOWN = "unknown"
+
+
+class ChallengeResult(str, Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+    NONE = "none"
+
+
+_JOB_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
+    JobState.QUEUED: frozenset({JobState.RUNNING, JobState.FAILED}),
+    JobState.RUNNING: frozenset({JobState.NEEDS_INPUT, JobState.SUCCEEDED, JobState.FAILED}),
+    JobState.NEEDS_INPUT: frozenset({JobState.RUNNING, JobState.FAILED}),
+    JobState.SUCCEEDED: frozenset(),
+    JobState.FAILED: frozenset(),
+}
+
+
+def transition_job(job: Job, new_state: JobState) -> None:
+    allowed = _JOB_TRANSITIONS[job.state]
+    if new_state not in allowed:
+        raise FetchError(
+            ErrorCode.INTERNAL,
+            f"illegal job transition {job.state.value} -> {new_state.value}",
+        )
+    job.state = new_state
+    job.updated_at = datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -57,12 +90,6 @@ class ClickProfile:
     wait_before_s: float = 5.0
     min_box_px: float = 20.0
     offset_from_left_px: float = 30.0
-    bezier_steps_min: int = 18
-    bezier_steps_max: int = 28
-    step_jitter_ms_min: int = 8
-    step_jitter_ms_max: int = 25
-    press_ms_min: int = 60
-    press_ms_max: int = 120
 
 
 @dataclass(frozen=True)
@@ -82,10 +109,26 @@ class BrowserHandle:
     raw: Any = None
 
 
+@dataclass
+class PageHandle:
+    page_id: str
+    raw: Any = None
+
+
 @dataclass(frozen=True)
 class NavigationInfo:
     final_url: str
     status: int | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    content_type: str = "text/html"
+
+
+@dataclass
+class AttemptStats:
+    attempts: int = 1
+    challenge_seen: bool = False
+    challenge_outcome: str = ChallengeResult.NONE.value
+    relogged: bool = False
 
 
 @dataclass
@@ -94,6 +137,8 @@ class FetchRequest:
     session_id: str
     want_screenshot: bool = False
     timeout_s: float = 60.0
+    wait_for: str | None = None
+    wait_timeout_s: float = 15.0
 
     def validate(self) -> None:
         if not self.url or not self.session_id:
@@ -114,6 +159,8 @@ class FetchRequest:
             session_id=str(data.get("session_id", "")),
             want_screenshot=bool(data.get("want_screenshot", False)),
             timeout_s=float(data.get("timeout_s", 60.0)),
+            wait_for=data.get("wait_for"),
+            wait_timeout_s=float(data.get("wait_timeout_s", 15.0)),
         )
         req.validate()
         return req
@@ -127,11 +174,12 @@ class FetchResult:
     final_url: str | None = None
     html: str | None = None
     screenshot_png: bytes | None = None
-    screenshot_ref: str | None = None
     error_code: ErrorCode | None = None
     error_message: str | None = None
     retryable: bool = False
     target_status: int | None = None
+    login_state: str | None = None
+    stats: AttemptStats = field(default_factory=AttemptStats)
     elapsed_ms: int = 0
 
     @classmethod
@@ -144,7 +192,8 @@ class FetchResult:
         message: str,
         elapsed_ms: int = 0,
         target_status: int | None = None,
-        screenshot_ref: str | None = None,
+        login_state: str | None = None,
+        stats: AttemptStats | None = None,
     ) -> FetchResult:
         return cls(
             ok=False,
@@ -154,7 +203,8 @@ class FetchResult:
             error_message=message,
             retryable=is_retryable(code),
             target_status=target_status,
-            screenshot_ref=screenshot_ref,
+            login_state=login_state,
+            stats=stats or AttemptStats(),
             elapsed_ms=elapsed_ms,
         )
 
@@ -162,18 +212,20 @@ class FetchResult:
 @dataclass
 class Session:
     session_id: str
-    account_id: str
     site_id: str
     user_data_dir: str
     credential_ref: str | None = None
     state: SessionState = SessionState.READY
     cooldown_until: datetime | None = None
-    last_fetch_at: datetime | None = None
+    consecutive_failures: int = 0
+    last_success_at: datetime | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     fetch_count: int = 0
 
 
 @dataclass
 class HumanInputRequest:
+    input_request_id: str
     kind: HumanInputKind
     prompt: str
     timeout_s: float
@@ -189,32 +241,25 @@ class Credentials:
 
 @dataclass
 class ChallengeDetection:
-    kind: str
+    kind: ChallengeKind
     bbox: BBox | None = None
-    fail_kind: ChallengeFailKind | None = None
-
-
-@dataclass
-class ChallengeOutcome:
-    cleared: bool
-    error_code: ErrorCode | None = None
-    message: str | None = None
-    fail_kind: ChallengeFailKind | None = None
 
 
 @dataclass
 class LoginOutcome:
     ok: bool
-    error_code: ErrorCode | None = None
-    message: str | None = None
+    reason: str | None = None
 
 
 @dataclass
 class Job:
     job_id: str
     request: FetchRequest
-    state: JobState = JobState.RUNNING
+    site_id: str
+    state: JobState = JobState.QUEUED
     result: FetchResult | None = None
     human_input: HumanInputRequest | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     waiter: asyncio.Future[str] | None = field(default=None, repr=False)
+    settled: asyncio.Event | None = field(default=None, repr=False)

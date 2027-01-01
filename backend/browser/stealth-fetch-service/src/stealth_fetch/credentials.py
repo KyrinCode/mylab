@@ -1,9 +1,10 @@
-"""凭据存储。本地用环境变量或 JSON 文件，按 credential_ref 取值。"""
+"""凭据存储。本地文件必须是 0600。"""
 
 from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Protocol
 
@@ -16,8 +17,6 @@ class CredentialStore(Protocol):
 
 
 class LocalCredentialStore:
-    """先查环境变量 STEALTH_CRED_<REF>，再查 JSON 文件。"""
-
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else None
         self._memory: dict[str, Credentials] = {}
@@ -31,19 +30,25 @@ class LocalCredentialStore:
         env_key = "STEALTH_CRED_" + credential_ref.replace("/", "_").replace("-", "_").upper()
         raw = os.environ.get(env_key)
         if raw:
-            data = json.loads(raw)
-            return Credentials(
-                username=str(data["username"]),
-                password=str(data["password"]),
-                extra=dict(data.get("extra") or {}),
-            )
+            return _from_mapping(json.loads(raw))
         if self.path and self.path.is_file():
+            _require_private(self.path)
             payload = json.loads(self.path.read_text(encoding="utf-8"))
             item = payload.get(credential_ref)
             if item:
-                return Credentials(
-                    username=str(item["username"]),
-                    password=str(item["password"]),
-                    extra=dict(item.get("extra") or {}),
-                )
-        raise FetchError(ErrorCode.INTERNAL, f"credential ref not found: {credential_ref}")
+                return _from_mapping(item)
+        raise FetchError(ErrorCode.LOGIN_REQUIRED, f"missing credentials: {credential_ref}")
+
+
+def _from_mapping(data: dict) -> Credentials:
+    return Credentials(
+        username=str(data["username"]),
+        password=str(data["password"]),
+        extra=dict(data.get("extra") or {}),
+    )
+
+
+def _require_private(path: Path) -> None:
+    mode = path.stat().st_mode
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise FetchError(ErrorCode.INVALID_REQUEST, f"credentials file must be 0600: {path}")

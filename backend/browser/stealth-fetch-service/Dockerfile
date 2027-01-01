@@ -48,6 +48,5 @@ RUN python3 -m venv /opt/venv \
 
 ENV PATH="/opt/venv/bin:$PATH"
 EXPOSE 8080
-# noVNC 若启用，另暴露内网端口，不要对公网裸开。
 
 ENTRYPOINT ["/entrypoint.sh"]

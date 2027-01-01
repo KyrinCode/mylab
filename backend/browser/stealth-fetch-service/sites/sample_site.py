@@ -2,36 +2,29 @@
 
 from __future__ import annotations
 
-from stealth_fetch.errors import ErrorCode
-from stealth_fetch.models import LoginOutcome
-from stealth_fetch.plugins import PluginContext, host_matches, hostname_of
+from stealth_fetch.models import LoginOutcome, LoginState
+from stealth_fetch.plugins import PluginContext
 
 
 class SampleSitePlugin:
     site_id = "sample"
     allowed_domains = ("sample.test", "accounts.sample.test")
     min_interval_s = 0.0
+    public_paths: tuple[str, ...] = ()
 
-    def matches_host(self, url: str) -> bool:
-        host = hostname_of(url)
-        return any(host_matches(host, pattern) for pattern in self.allowed_domains)
-
-    def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
+    def passive_logged_in(self, *, final_url: str, html: str) -> LoginState:
         if final_url.startswith("https://sample.test/login") or "accounts.sample.test" in final_url:
-            return False
+            return LoginState.LOGGED_OUT
         if "data-login-form" in html:
-            return False
+            return LoginState.LOGGED_OUT
         if "data-logged-in" in html:
-            return True
-        return False
+            return LoginState.LOGGED_IN
+        return LoginState.UNKNOWN
 
     async def login(self, ctx: PluginContext) -> LoginOutcome:
         creds = await ctx.credentials()
         _ = creds.username
-        code = await ctx.ask_human("text", "请输入示例站点 OTP", timeout_s=30.0)
+        code = await ctx.ask_human("text", "请输入示例站点 OTP")
         if not code:
-            return LoginOutcome(ok=False, error_code=ErrorCode.LOGIN_REQUIRED)
+            return LoginOutcome(ok=False, reason="empty otp")
         return LoginOutcome(ok=True)
-
-    async def active_logged_in(self, driver: object, handle: object) -> bool | None:
-        return None
