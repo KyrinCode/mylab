@@ -1,4 +1,4 @@
-package discovery
+package runtime
 
 import (
 	"sync"
@@ -6,19 +6,29 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// Provenance remembers how this node first learned about a peer so that
-// later connections can be attributed to mdns, rendezvous, bootstrap, or
-// kad-dht routing.
+const (
+	SourceMDNS       = "mdns"
+	SourceRendezvous = "rendezvous"
+	SourceDHTRouting = "dht-routing"
+	SourceBootstrap  = "bootstrap"
+	SourceUnknown    = "unknown"
+)
+
+// Provenance attributes a connection from local discovery records.
+// Inbound connections with no local record stay unknown; the analyzer
+// backfills those from the remote peer's outbound record.
 type Provenance struct {
 	mu        sync.Mutex
 	bootstrap map[peer.ID]struct{}
 	intended  map[peer.ID]string
+	dht       bool
 }
 
-func NewProvenance(bootstrap []peer.ID) *Provenance {
+func NewProvenance(bootstrap []peer.ID, dht bool) *Provenance {
 	p := &Provenance{
 		bootstrap: make(map[peer.ID]struct{}, len(bootstrap)),
 		intended:  make(map[peer.ID]string),
+		dht:       dht,
 	}
 	for _, id := range bootstrap {
 		p.bootstrap[id] = struct{}{}
@@ -26,8 +36,6 @@ func NewProvenance(bootstrap []peer.ID) *Provenance {
 	return p
 }
 
-// NoteDiscovery records a discovery hit. The first mdns or rendezvous
-// observation wins; bootstrap peers stay labeled as bootstrap.
 func (p *Provenance) NoteDiscovery(id peer.ID, source string) {
 	if p == nil || id == "" {
 		return
@@ -45,14 +53,13 @@ func (p *Provenance) NoteDiscovery(id peer.ID, source string) {
 	}
 }
 
-// Attribute returns the connection source and whether the remote dialed us.
 func (p *Provenance) Attribute(id peer.ID, inbound bool) (source, direction string) {
 	direction = "outbound"
 	if inbound {
 		direction = "inbound"
 	}
 	if p == nil {
-		return SourceDHTRouting, direction
+		return SourceUnknown, direction
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -62,5 +69,8 @@ func (p *Provenance) Attribute(id peer.ID, inbound bool) (source, direction stri
 	if source, ok := p.intended[id]; ok {
 		return source, direction
 	}
-	return SourceDHTRouting, direction
+	if !inbound && p.dht {
+		return SourceDHTRouting, direction
+	}
+	return SourceUnknown, direction
 }

@@ -9,38 +9,36 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/metrics"
+	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/runtime"
 )
 
-// NodeTrace is the parsed event stream of one node.
 type NodeTrace struct {
 	Path   string
 	Node   string
 	PeerID string
-	Events []metrics.Event
+	Events []runtime.Event
 }
 
-// LoadDir reads JSONL traces. When node-*.jsonl files exist, only those
-// original cluster members are loaded so late joiners do not change the
-// connectivity denominator.
 func LoadDir(dir string) ([]NodeTrace, error) {
+	return loadMatching(dir, func(name string) bool {
+		return strings.HasPrefix(name, "node-") && strings.HasSuffix(name, ".jsonl")
+	})
+}
+
+func LoadJoiners(dir string) ([]NodeTrace, error) {
+	return loadMatching(dir, func(name string) bool {
+		return strings.HasPrefix(name, "joiner-") && strings.HasSuffix(name, ".jsonl")
+	})
+}
+
+func loadMatching(dir string, keep func(string) bool) ([]NodeTrace, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	preferNodes := false
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), "node-") && strings.HasSuffix(e.Name(), ".jsonl") {
-			preferNodes = true
-			break
-		}
-	}
 	var traces []NodeTrace
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		if preferNodes && !strings.HasPrefix(e.Name(), "node-") {
+		if e.IsDir() || !keep(e.Name()) {
 			continue
 		}
 		tr, err := LoadFile(filepath.Join(dir, e.Name()))
@@ -53,14 +51,12 @@ func LoadDir(dir string) ([]NodeTrace, error) {
 	return traces, nil
 }
 
-// LoadFile reads one JSONL event file.
 func LoadFile(path string) (NodeTrace, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return NodeTrace{}, err
 	}
 	defer f.Close()
-
 	tr := NodeTrace{Path: path}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -69,7 +65,7 @@ func LoadFile(path string) (NodeTrace, error) {
 		if line == "" {
 			continue
 		}
-		var ev metrics.Event
+		var ev runtime.Event
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
 			return NodeTrace{}, fmt.Errorf("%s: %w", path, err)
 		}
@@ -81,11 +77,8 @@ func LoadFile(path string) (NodeTrace, error) {
 		}
 		tr.Events = append(tr.Events, ev)
 	}
-	if err := sc.Err(); err != nil {
-		return NodeTrace{}, err
-	}
 	if tr.Node == "" {
 		tr.Node = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
-	return tr, nil
+	return tr, sc.Err()
 }

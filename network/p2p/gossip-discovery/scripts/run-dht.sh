@@ -49,7 +49,6 @@ for i in $(seq 1 "$NODES"); do
     --discovery dht \
     --dht-mode "$DHT_MODE" \
     --bootstrap "$BOOTSTRAP" \
-    --listen /ip4/127.0.0.1/tcp/0 \
     --publish-delay 8s \
     --publish-interval 200ms \
     --count 8 \

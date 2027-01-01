@@ -25,7 +25,6 @@ for i in $(seq 1 "$NODES"); do
   "$ROOT/bin/node" \
     --name "node-$i" \
     --discovery mdns \
-    --listen /ip4/0.0.0.0/tcp/0 \
     --publish-delay 3s \
     --publish-interval 200ms \
     --count 8 \

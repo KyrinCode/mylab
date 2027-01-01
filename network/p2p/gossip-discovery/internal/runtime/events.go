@@ -1,4 +1,4 @@
-package metrics
+package runtime
 
 import (
 	"encoding/json"
@@ -7,7 +7,25 @@ import (
 	"time"
 )
 
-// Writer appends timestamped events to a JSONL file.
+const (
+	EventStart           = "start"
+	EventPeerDiscovered  = "peer_discovered"
+	EventPeerConnected   = "peer_connected"
+	EventFirstGraft      = "first_graft"
+	EventMeshPeer        = "mesh_peer"
+	EventMessagePublish  = "message_published"
+	EventMessageReceived = "message_received"
+	EventStop            = "stop"
+)
+
+type Event struct {
+	TsUnixNano int64          `json:"ts_unix_nano"`
+	Node       string         `json:"node"`
+	PeerID     string         `json:"peer_id"`
+	Type       string         `json:"type"`
+	Fields     map[string]any `json:"fields,omitempty"`
+}
+
 type Writer struct {
 	mu     sync.Mutex
 	file   *os.File
@@ -26,30 +44,19 @@ func NewWriter(path, node, peerID string) (*Writer, error) {
 	return &Writer{file: f, node: node, peerID: peerID}, nil
 }
 
-func (w *Writer) SetPeerID(peerID string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.peerID = peerID
-}
-
 func (w *Writer) Emit(eventType string, fields map[string]any) {
-	if w == nil {
+	if w == nil || w.file == nil {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.file == nil {
-		return
-	}
-	ev := Event{
+	_ = json.NewEncoder(w.file).Encode(Event{
 		TsUnixNano: time.Now().UnixNano(),
 		Node:       w.node,
 		PeerID:     w.peerID,
 		Type:       eventType,
 		Fields:     fields,
-	}
-	enc := json.NewEncoder(w.file)
-	_ = enc.Encode(ev)
+	})
 }
 
 func (w *Writer) Close() error {
