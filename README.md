@@ -12,7 +12,7 @@
 | `zkp/` | 零知识证明 | `protocols/` `pcs/` `zkvm/` `privacy/` `apps/` |
 | `crypto/` | 密码学 | `dsa/` `pqc/` |
 | `network/` | 网络协议 | `quic/` `p2p/` |
-| `backend/` | 通用后端技术 | `kafka/` `redis/` `grpc/` |
+| `backend/` | 通用后端技术 | `kafka/` `redis/` `grpc/` `browser/` |
 | `tools/` | 工具 | `agents/` `bots/` |
 
 目录在第一个实验放进来时再创建，子目录会随需求增减。
@@ -21,7 +21,7 @@
 
 | 实验 | 路径 | 要验证的问题 | 状态 |
 |---|---|---|---|
-| _暂无_ | | | |
+| stealth-fetch-service | `backend/browser/stealth-fetch-service/` | 如何把「用可信浏览器身份拿到页面」做成可自托管、可插拔的独立服务 | `wip` |
 
 状态取值：`wip`（进行中）、`done`（已有结论）、`dropped`（已放弃）。
 
