@@ -8,6 +8,20 @@ x-node: &node
     - ${RUN_DIR:-./out/current}:/data
 
 services:
+  # Dedicated IP router. It only forwards packets between the two bridges.
+  router:
+    <<: *node
+    command: ["sleep", "infinity"]
+    networks:
+      subnet_a:
+        ipv4_address: 172.28.0.253
+      subnet_b:
+        ipv4_address: 172.29.0.253
+    sysctls:
+      net.ipv4.ip_forward: "1"
+
+  # Pure DHT bootstrap node. It sits on both subnets so each side can dial it
+  # on-link; it does not forward packets between the subnets.
   bootnode:
     <<: *node
     profiles: ["dht"]
@@ -24,51 +38,49 @@ services:
         ipv4_address: 172.28.0.254
       subnet_b:
         ipv4_address: 172.29.0.254
-    sysctls:
-      net.ipv4.ip_forward: "1"
 
   node-a-1:
     <<: *node
-    command: ["node", "--name", "node-a-1", "--events", "/data/node-a-1.jsonl", "--addr-file", "/data/node-a-1.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "200ms", "--count", "8", "--duration", "${DURATION:-18s}"]
+    command: ["node", "--name", "node-a-1", "--events", "/data/node-a-1.jsonl", "--addr-file", "/data/node-a-1.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
     environment:
       WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
-      ROUTE_VIA: 172.28.0.254
+      ROUTE_VIA: 172.28.0.253
       ROUTE_DEST: 172.29.0.0/16
     networks: [subnet_a]
 
   node-a-2:
     <<: *node
-    command: ["node", "--name", "node-a-2", "--events", "/data/node-a-2.jsonl", "--addr-file", "/data/node-a-2.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "200ms", "--count", "8", "--duration", "${DURATION:-18s}"]
+    command: ["node", "--name", "node-a-2", "--events", "/data/node-a-2.jsonl", "--addr-file", "/data/node-a-2.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
     environment:
       WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
-      ROUTE_VIA: 172.28.0.254
+      ROUTE_VIA: 172.28.0.253
       ROUTE_DEST: 172.29.0.0/16
     networks: [subnet_a]
 
   node-a-3:
     <<: *node
-    command: ["node", "--name", "node-a-3", "--events", "/data/node-a-3.jsonl", "--addr-file", "/data/node-a-3.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "200ms", "--count", "8", "--duration", "${DURATION:-18s}"]
+    command: ["node", "--name", "node-a-3", "--events", "/data/node-a-3.jsonl", "--addr-file", "/data/node-a-3.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
     environment:
       WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
-      ROUTE_VIA: 172.28.0.254
+      ROUTE_VIA: 172.28.0.253
       ROUTE_DEST: 172.29.0.0/16
     networks: [subnet_a]
 
   node-b-1:
     <<: *node
-    command: ["node", "--name", "node-b-1", "--events", "/data/node-b-1.jsonl", "--addr-file", "/data/node-b-1.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "200ms", "--count", "8", "--duration", "${DURATION:-18s}"]
+    command: ["node", "--name", "node-b-1", "--events", "/data/node-b-1.jsonl", "--addr-file", "/data/node-b-1.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
     environment:
       WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
-      ROUTE_VIA: 172.29.0.254
+      ROUTE_VIA: 172.29.0.253
       ROUTE_DEST: 172.28.0.0/16
     networks: [subnet_b]
 
   node-b-2:
     <<: *node
-    command: ["node", "--name", "node-b-2", "--events", "/data/node-b-2.jsonl", "--addr-file", "/data/node-b-2.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "200ms", "--count", "8", "--duration", "${DURATION:-18s}"]
+    command: ["node", "--name", "node-b-2", "--events", "/data/node-b-2.jsonl", "--addr-file", "/data/node-b-2.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
     environment:
       WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
-      ROUTE_VIA: 172.29.0.254
+      ROUTE_VIA: 172.29.0.253
       ROUTE_DEST: 172.28.0.0/16
     networks: [subnet_b]
 
@@ -83,4 +95,3 @@ networks:
     ipam:
       config:
         - subnet: 172.29.0.0/16
-

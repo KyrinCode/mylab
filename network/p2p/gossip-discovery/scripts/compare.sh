@@ -63,6 +63,134 @@ run_compose() {
   $compose_fn down --remove-orphans >/dev/null 2>&1 || true
 }
 
+legacy_forward_policy() {
+  if ! command -v iptables-legacy >/dev/null 2>&1; then
+    echo "ACCEPT"
+    return 0
+  fi
+  sudo iptables-legacy -L FORWARD -n | awk '/^Chain FORWARD/{print $4}' | tr -d ')'
+}
+
+check_subnet_prereqs() {
+  local missing=0
+  local bridge_nf=""
+  local forward_policy
+  if [[ -f /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+    bridge_nf="$(cat /proc/sys/net/bridge/bridge-nf-call-iptables)"
+    if [[ "$bridge_nf" != "0" ]]; then
+      echo "subnet prerequisite missing: net.bridge.bridge-nf-call-iptables=$bridge_nf (need 0)" >&2
+      missing=1
+    fi
+  fi
+  forward_policy="$(legacy_forward_policy)"
+  if [[ "$forward_policy" == "DROP" ]]; then
+    echo "subnet prerequisite missing: iptables-legacy FORWARD policy is DROP (need ACCEPT)" >&2
+    missing=1
+  fi
+  if [[ "$missing" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ "${APPLY_HOST_NET:-}" == "1" ]]; then
+    echo "APPLY_HOST_NET=1: applying host forwarding settings" >&2
+    if [[ -f /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+      echo 0 | sudo tee /proc/sys/net/bridge/bridge-nf-call-iptables >/dev/null
+    fi
+    if command -v iptables-legacy >/dev/null 2>&1; then
+      sudo iptables-legacy -P FORWARD ACCEPT
+    fi
+    return 0
+  fi
+  cat >&2 <<'EOF'
+Two-subnet scenarios need host forwarding settings before they can run.
+See the README section 运行 for why these are required, and how to apply or revert them.
+To let this script apply them, rerun with APPLY_HOST_NET=1.
+EOF
+  exit 1
+}
+
+needs_subnet_prereqs() {
+  local scenario
+  for scenario in "$@"; do
+    case "$scenario" in
+      mdns-subnets|dht-subnets|dht-subnets-kill-bootnode) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+run_kill_subnets() {
+  local run_dir="$1"
+  rm -rf "$run_dir"
+  mkdir -p "$run_dir"
+  chmod 777 "$run_dir"
+  export RUN_DIR="$run_dir"
+  export DISCOVERY=dht DHT_MODE=server DURATION=28s PUBLISH_DELAY=6s PUBLISH_COUNT=0 PUBLISH_INTERVAL=300ms
+  export WAIT_BOOTSTRAP_FILE=/data/bootnode.addr
+  export COMPOSE_PROFILES=dht
+  compose_subnets down --remove-orphans >/dev/null 2>&1 || true
+  compose_subnets up -d
+  sleep 14
+  date +%s%N >"$run_dir/bootnode-killed-at"
+  compose_subnets stop bootnode >/dev/null
+  wait_nodes compose_subnets
+  compose_subnets logs --no-color >"$run_dir/compose.log" || true
+  compose_subnets down --remove-orphans >/dev/null 2>&1 || true
+  unset COMPOSE_PROFILES
+}
+
+summarize_kill_subnets() {
+  local run_dir="$1"
+  python3 - "$run_dir" <<'PY'
+import json, os, sys
+run = sys.argv[1]
+killed = int(open(os.path.join(run, "bootnode-killed-at")).read().strip())
+ids = {}
+published_after = {}
+received_after = 0
+expected_after = 0
+cross_recv = 0
+cross_exp = 0
+traces = []
+for name in sorted(os.listdir(run)):
+    if not (name.startswith("node-") and name.endswith(".jsonl")):
+        continue
+    path = os.path.join(run, name)
+    node = name[:-6]
+    traces.append(node)
+    for line in open(path):
+        ev = json.loads(line)
+        if ev.get("peer_id"):
+            ids[node] = ev["peer_id"]
+        if ev["type"] == "message_published" and ev["ts_unix_nano"] >= killed:
+            f = ev.get("fields") or {}
+            published_after[(f.get("sender_id"), f.get("seq"))] = node
+for node in traces:
+    path = os.path.join(run, node + ".jsonl")
+    got = set()
+    for line in open(path):
+        ev = json.loads(line)
+        if ev["type"] != "message_received" or ev["ts_unix_nano"] < killed:
+            continue
+        f = ev.get("fields") or {}
+        got.add((f.get("sender_id"), f.get("seq")))
+    for key, src in published_after.items():
+        if src == node:
+            continue
+        expected_after += 1
+        src_side = "a" if src.startswith("node-a-") else "b"
+        dst_side = "a" if node.startswith("node-a-") else "b"
+        if src_side != dst_side:
+            cross_exp += 1
+        if key in got:
+            received_after += 1
+            if src_side != dst_side:
+                cross_recv += 1
+rate = (received_after / expected_after) if expected_after else 0
+cross = (cross_recv / cross_exp) if cross_exp else 0
+print(f"after_kill delivery={rate:.3f} ({received_after}/{expected_after}) cross={cross:.3f} ({cross_recv}/{cross_exp})")
+PY
+}
+
 run_kill() {
   local run_dir="$1"
   local mode="$2"
@@ -171,11 +299,14 @@ run_scenario() {
       ;;
     mdns-subnets)
       export DISCOVERY=mdns DURATION=12s PUBLISH_DELAY=3s
-      run_compose "$scenario" "$dir" compose_subnets node-a-1 node-a-2 node-a-3 node-b-1 node-b-2
+      run_compose "$scenario" "$dir" compose_subnets router node-a-1 node-a-2 node-a-3 node-b-1 node-b-2
       ;;
     dht-subnets)
       export DISCOVERY=dht DHT_MODE=server DURATION=28s PUBLISH_DELAY=12s WAIT_BOOTSTRAP_FILE=/data/bootnode.addr COMPOSE_PROFILES=dht
       run_compose "$scenario" "$dir" compose_subnets
+      ;;
+    dht-subnets-kill-bootnode)
+      run_kill_subnets "$dir"
       ;;
     *)
       echo "unknown scenario $scenario" >&2
@@ -190,18 +321,10 @@ if ! $DOCKER info >/dev/null 2>&1; then
   exit 1
 fi
 
-# Some hosts keep iptables-legacy FORWARD at DROP while Docker programs nftables.
-# Without this, container-to-container TCP times out.
-if command -v iptables-legacy >/dev/null 2>&1; then
-  sudo iptables-legacy -P FORWARD ACCEPT || true
+scenarios=(${SCENARIOS:-mdns dht-server dht-auto both wrong-rendezvous no-bootstrap kill-bootnode kill-bootnode-auto mdns-subnets dht-subnets dht-subnets-kill-bootnode})
+if needs_subnet_prereqs "${scenarios[@]}"; then
+  check_subnet_prereqs
 fi
-# Bridged frames are passed through iptables when this is 1. Routed
-# cross-subnet packets then disappear before the dual-homed bootnode forwards them.
-if [[ -f /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
-  echo 0 | sudo tee /proc/sys/net/bridge/bridge-nf-call-iptables >/dev/null || true
-fi
-
-scenarios=(${SCENARIOS:-mdns dht-server dht-auto both wrong-rendezvous no-bootstrap kill-bootnode kill-bootnode-auto mdns-subnets dht-subnets})
 for scenario in "${scenarios[@]}"; do
   for run in $(seq 1 "$RUNS"); do
     run_scenario "$scenario" "$run"
@@ -212,6 +335,11 @@ for scenario in "${scenarios[@]}"; do
     for run_dir in "$OUT/$scenario"/run-*; do
       echo "$(basename "$run_dir") survivor $(analyze_joiner "$run_dir/joiner-survivor.jsonl")"
       echo "$(basename "$run_dir") dead-boot $(analyze_joiner "$run_dir/joiner-dead-boot.jsonl")"
+    done
+  fi
+  if [[ "$scenario" == dht-subnets-kill-bootnode ]]; then
+    for run_dir in "$OUT/$scenario"/run-*; do
+      echo "$(basename "$run_dir") $(summarize_kill_subnets "$run_dir")"
     done
   fi
 done

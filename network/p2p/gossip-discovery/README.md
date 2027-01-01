@@ -49,7 +49,7 @@ DHT 使用独立协议前缀 `/mylab`，避免碰到公网 Amino DHT。节点在
 
 每个场景 5 个 gossip 节点，重复 10 次。表中给出 10 次运行的中位数，以及 p90 和最小–最大。
 
-`compare.sh` 用 Docker Compose 跑这些场景。同一 bridge 的场景使用 `deploy/compose.local.yml`。多子网场景使用 `deploy/compose.subnets.yml`：`node-a-*` 在 subnet A，`node-b-*` 在 subnet B，bootnode 同时接入两个网络并打开转发。节点把另一侧子网的路由指向 bootnode，这样跨子网单播可以经过 bootnode，而 mDNS 组播仍停在各自的 bridge 里。
+`compare.sh` 用 Docker Compose 跑这些场景。同一 bridge 的场景使用 `deploy/compose.local.yml`。多子网场景使用 `deploy/compose.subnets.yml`：`node-a-*` 在 subnet A，`node-b-*` 在 subnet B。单独的 `router` 容器同时接入两个网络，只做 IP 转发。各子网节点把另一侧网段的路由指向这个 router。bootnode 也同时接入两个网络，但只作为 DHT 引导节点，不转发数据包。这样关掉 bootnode 不会拆掉跨子网路由。bootnode 放在两个子网上，是为了让两侧都能直接拨到引导地址。mDNS 组播仍停在各自的 bridge 里。
 
 ## 结论
 
@@ -100,10 +100,13 @@ subnet A 放 3 个节点，subnet B 放 2 个节点。A 侧节点的同子网对
 
 | 场景 | 首次 mDNS 发现 | 首次 rendezvous 发现 | 首次连接 | 全连接 | 对等节点数 | 同子网对等节点 | 跨子网对等节点 | 投递率 | 跨子网投递率 |
 |---|---|---|---|---|---|---|---|---|---|
-| mDNS 双子集 | 10.75 (15.87; 3.05–24.39) | 缺失 | 19.77 (25.48; 12.27–33.36) | 缺失 | 1.60 | 2.00 (2.00; 1.00–2.00) | 0 | 0.40 | 0.00 |
-| DHT 双子集 | 缺失 | 71.67 (83.04; 58.88–85.22) | 29.38 (41.40; 22.12–41.51) | 58.44 (72.05; 39.54–72.90) | 4 | 2 | 2 | 1.00 | 1.00 |
+| mDNS 双子集 | 9.81 (23.82; 3.23–28.99) | 缺失 | 21.02 (33.32; 12.39–37.62) | 缺失 | 1.60 | 2.00 (2.00; 1.00–2.00) | 0 | 0.40 | 0.00 |
+| DHT 双子集 | 缺失 | 81.87 (92.14; 72.59–118.73) | 34.51 (40.33; 16.41–66.51) | 65.76 (96.58; 55.73–112.48) | 4 | 2 | 2 | 1.00 | 1.00 |
+| DHT 双子集，关闭 bootnode | 缺失 | 73.56 (83.45; 59.25–86.71) | 26.42 (39.05; 15.76–39.13) | 65.57 (5116.00; 50.97–5133.13) | 4 | 2 | 2 | 1.00 | 1.00 |
 
-mDNS 双子集的 mesh 就绪中位数是 107.64 ms（117.37; 101.86–118.73），延迟 p50 / p95 / p99 中位数为 0.52 / 0.95 / 1.46 ms。DHT 双子集的 mesh 就绪中位数是 101.30 ms（101.72; 101.13–103.09），延迟为 0.55 / 1.06 / 1.31 ms。
+mDNS 双子集的 mesh 就绪中位数是 107.50 ms（127.48; 102.68–127.48），延迟 p50 / p95 / p99 中位数为 0.42 / 0.80 / 1.01 ms。DHT 双子集的 mesh 就绪中位数是 101.53 ms（104.57; 100.53–156.39），延迟为 0.52 / 0.88 / 1.15 ms。
+
+关闭 bootnode 的双子集场景里，节点持续发布消息。bootnode 在启动后约 14 s 被停掉，此时 mesh 已经形成。停掉之后的消息，10 次都全部送达，跨子网投递率也是 1.00。router 在整个过程中保持运行。全连接时间的 p90 升到约 5.1 s，是因为 10 次里有 2 次直到约 5.1 s 才连上最后一个跨子网节点；这两次最终仍是 4 个对等节点，投递率仍是 1.00。
 
 ### 关闭 bootnode 后的新节点
 
@@ -119,12 +122,12 @@ mDNS 双子集的 mesh 就绪中位数是 107.64 ms（117.37; 101.86–118.73）
 解读：
 
 - mesh 就绪时间大多落在约 101 ms。这段时间来自 go-libp2p-pubsub 的 `GossipSubHeartbeatInitialDelay`（默认 100 ms）。DHT auto 的首次连接更晚，所以“首次连接后到 mesh”的中位数只有约 19 ms。
-- 同一 bridge 上，mDNS 首次发现中位数约 8 ms，首次连接约 19 ms。10 次里有 9 次达到全连接；第 5 次有两个节点只连上 3 个对等节点，但 GossipSub 仍把消息转到了全部节点，投递率仍是 1.00。少数入站连接在发现记录写上之前就建立了，因此被标成 `dht-routing`，该场景并没有启动 DHT。
+- 同一 bridge 上，mDNS 首次发现中位数约 8 ms，首次连接约 19 ms。10 次里有 9 次达到全连接。第 5 次里，`node-4` 和 `node-5` 都通过 mDNS 发现了对方，但两边同时向对方拨号。日志里的失败原因是 TLS 握手冲突：等待 ServerHello 时收到了对方的 ClientHello。这两个节点因此都只连上另外 3 个节点。GossipSub 仍通过已连接的节点把消息转到了全部节点，投递率仍是 1.00。少数入站连接在发现记录写上之前就建立了，因此被标成 `dht-routing`，该场景并没有启动 DHT。
 - DHT server 的首次连接中位数约 22 ms，早于 rendezvous 首次发现（约 74 ms）。这些连接全部记为 `dht-routing`：kad-dht 在路由表刷新和查询时就会拨号。rendezvous 最终仍找到其余 4 个节点。
 - `--dht-mode auto` 在容器网段上保持 client。首次连接中位数约 73 ms，和 rendezvous 首次发现几乎同时。连接大约一半来自 `rendezvous`，一半来自随后的 `dht-routing`。
 - 错误 rendezvous 的 rendezvous 发现数是 0，首次 rendezvous 发现为缺失，总对等节点数仍是 4，连接全部来自 `dht-routing`，投递率仍是 1.00。在 DHT server 网络里，共享同一个 bootnode 的 server 节点会在 DHT 路由过程中互相连接，GossipSub 因此仍能连通。
 - 没有 bootstrap、同时关闭 mDNS 时，10 次都是 0 个对等节点，投递率 0。
-- 两个子网里，mDNS 只找到同子网节点：跨子网对等节点数是 0，跨子网投递率是 0，总投递率 0.40，正好是同子网内部的投递。DHT 在 bootnode 同时接入两个子网并转发之后，每个节点都连上其余 4 个节点，跨子网投递率 1.00。
+- 两个子网里，mDNS 只找到同子网节点：跨子网对等节点数是 0，跨子网投递率是 0，总投递率 0.40，正好是同子网内部的投递。DHT 经独立 router 转发后，每个节点都连上其余 4 个节点，跨子网投递率 1.00。mesh 形成后再停掉 bootnode，跨子网投递仍然保持 1.00，因为转发由 router 负责。
 - 关闭 bootnode 之后，已形成的 mesh 继续以 1.00 投递。只拿着已失效 bootnode 地址的新节点，server 和 auto 都无法加入。
 - server 模式下，改用存活节点地址的新节点能通过 rendezvous 找到原有节点，非 bootstrap 对等节点数为 4，并收到 165 条消息。原节点后来又发现了这个新加入者，所以该场景的 rendezvous 发现节点数中位数是 5。
 - auto 模式下，用存活节点引导的新节点 rendezvous 发现数是 0，非 bootstrap 对等节点数也是 0。它仍然进入了 mesh，并收到 165 条消息，因为 bootstrap 连接把它直接接到了一个还在 mesh 里的节点。provider 记录原先只放在 bootnode 上；bootnode 停掉之后，存活的 client 不会把这些记录补给新节点。新节点收到消息，靠的是这条引导连接。
@@ -138,8 +141,8 @@ mDNS 双子集的 mesh 就绪中位数是 107.64 ms（117.37; 101.86–118.73）
 - 依赖：`github.com/libp2p/go-libp2p v0.55.0`，`github.com/libp2p/go-libp2p-pubsub v0.20.0`，`github.com/libp2p/go-libp2p-kad-dht v0.43.1`
 - 规模：每场景 5 个 gossip 节点；DHT 场景另加 1 个 bootnode
 - 传输：仅 TCP
-- 多子网：subnet A `172.28.0.0/16`，subnet B `172.29.0.0/16`，bootnode 地址 `172.28.0.254` 与 `172.29.0.254`，并设置 `net.ipv4.ip_forward=1`
-- 本次主机上，容器互通还需要把 `iptables-legacy` 的 FORWARD 策略设为 ACCEPT，并把 `bridge-nf-call-iptables` 设为 0，否则跨容器 TCP 和经 bootnode 的跨子网转发会超时。`compare.sh` 会尝试做这两步。
+- 多子网：subnet A `172.28.0.0/16`，subnet B `172.29.0.0/16`。router 地址 `172.28.0.253` 与 `172.29.0.253`，并设置 `net.ipv4.ip_forward=1`。bootnode 地址 `172.28.0.254` 与 `172.29.0.254`，不开启转发。
+- 本次实测前，主机上 `net.bridge.bridge-nf-call-iptables=0`，且 `iptables-legacy` 的 FORWARD 策略为 ACCEPT。
 
 ## 运行
 
@@ -156,6 +159,34 @@ go test ./...
 ```
 
 `compare.sh` 需要 Docker。可用环境变量覆盖次数和场景，例如 `RUNS=10 ./scripts/compare.sh`，或 `SCENARIOS="mdns dht-subnets" RUNS=1 ./scripts/compare.sh`。
+
+双子集场景还要求主机允许跨容器网络转发。需要同时满足：
+
+- `net.bridge.bridge-nf-call-iptables=0`。这个值为 1 时，bridge 上的帧会再经过 iptables。跨子网数据包的目的地址不在当前 bridge 上，转发前就会被丢掉，router 收不到这些包。
+- 如果系统里同时存在 `iptables-legacy`，它的 FORWARD 策略需要是 ACCEPT。本次环境里 Docker 使用 nftables，但 legacy 表的 FORWARD 默认是 DROP；bridge netfilter 打开时，容器之间的 TCP 会因此超时。
+
+查看当前值：
+
+```bash
+cat /proc/sys/net/bridge/bridge-nf-call-iptables
+sudo iptables-legacy -L FORWARD -n | head -n 1
+```
+
+应用：
+
+```bash
+sudo sysctl -w net.bridge.bridge-nf-call-iptables=0
+sudo iptables-legacy -P FORWARD ACCEPT
+```
+
+恢复到常见的默认值：
+
+```bash
+sudo sysctl -w net.bridge.bridge-nf-call-iptables=1
+sudo iptables-legacy -P FORWARD DROP
+```
+
+恢复前先记下原来的值。`compare.sh` 在跑双子集场景前会检查这两项；不满足就退出并打印原因。只有显式设置 `APPLY_HOST_NET=1` 时，脚本才会自己改这两项。
 
 单独启动：
 
