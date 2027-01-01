@@ -21,34 +21,55 @@ type Message struct {
 }
 
 type gossipService struct {
-	host   host.Host
-	topic  *pubsub.Topic
-	sub    *pubsub.Subscription
-	log    *slog.Logger
-	writer *Writer
-	mu     sync.Mutex
-	grafts map[string]struct{}
+	host    host.Host
+	topic   *pubsub.Topic
+	sub     *pubsub.Subscription
+	log     *slog.Logger
+	writer  *Writer
+	mu      sync.Mutex
+	mesh    map[string]struct{}
+	grafted bool
 }
 
-type graftTracer struct{ svc *gossipService }
+type meshTracer struct{ svc *gossipService }
 
-func (t *graftTracer) Trace(evt *pb.TraceEvent) {
-	if evt == nil || evt.GetType() != pb.TraceEvent_GRAFT || evt.GetGraft() == nil {
+func (t *meshTracer) Trace(evt *pb.TraceEvent) {
+	if evt == nil {
 		return
 	}
-	if topic := evt.GetGraft().GetTopic(); topic != "" && topic != DefaultTopic {
-		return
+	switch evt.GetType() {
+	case pb.TraceEvent_GRAFT:
+		graft := evt.GetGraft()
+		if graft == nil {
+			return
+		}
+		if topic := graft.GetTopic(); topic != "" && topic != DefaultTopic {
+			return
+		}
+		pid, err := peer.IDFromBytes(graft.GetPeerID())
+		if err != nil {
+			return
+		}
+		t.svc.noteGraft(pid.String())
+	case pb.TraceEvent_PRUNE:
+		prune := evt.GetPrune()
+		if prune == nil {
+			return
+		}
+		if topic := prune.GetTopic(); topic != "" && topic != DefaultTopic {
+			return
+		}
+		pid, err := peer.IDFromBytes(prune.GetPeerID())
+		if err != nil {
+			return
+		}
+		t.svc.notePrune(pid.String())
 	}
-	pid, err := peer.IDFromBytes(evt.GetGraft().GetPeerID())
-	if err != nil {
-		return
-	}
-	t.svc.noteGraft(pid.String())
 }
 
 func startGossip(ctx context.Context, h host.Host, log *slog.Logger, writer *Writer) (*gossipService, error) {
-	svc := &gossipService{host: h, log: log, writer: writer, grafts: map[string]struct{}{}}
-	ps, err := pubsub.NewGossipSub(ctx, h, pubsub.WithEventTracer(&graftTracer{svc: svc}))
+	svc := &gossipService{host: h, log: log, writer: writer, mesh: map[string]struct{}{}}
+	ps, err := pubsub.NewGossipSub(ctx, h, pubsub.WithEventTracer(&meshTracer{svc: svc}))
 	if err != nil {
 		return nil, err
 	}
@@ -68,24 +89,28 @@ func startGossip(ctx context.Context, h host.Host, log *slog.Logger, writer *Wri
 
 func (s *gossipService) noteGraft(peerID string) {
 	s.mu.Lock()
-	_, seen := s.grafts[peerID]
-	first := len(s.grafts) == 0
-	s.grafts[peerID] = struct{}{}
+	s.mesh[peerID] = struct{}{}
+	first := !s.grafted
+	s.grafted = true
 	s.mu.Unlock()
-	if seen {
-		return
-	}
-	s.writer.Emit(EventMeshPeer, map[string]any{"remote_peer": peerID})
 	if first {
 		s.writer.Emit(EventFirstGraft, map[string]any{"remote_peer": peerID})
 	}
 }
 
+func (s *gossipService) notePrune(peerID string) {
+	s.mu.Lock()
+	delete(s.mesh, peerID)
+	s.mu.Unlock()
+}
+
 func (s *gossipService) meshSize() int {
-	if s == nil || s.topic == nil {
+	if s == nil {
 		return 0
 	}
-	return len(s.topic.ListPeers())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.mesh)
 }
 
 func (s *gossipService) readLoop(ctx context.Context) {

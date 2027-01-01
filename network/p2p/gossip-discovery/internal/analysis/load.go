@@ -20,9 +20,16 @@ type NodeTrace struct {
 }
 
 func LoadDir(dir string) ([]NodeTrace, error) {
-	return loadMatching(dir, func(name string) bool {
+	traces, err := loadMatching(dir, func(name string) bool {
 		return strings.HasPrefix(name, "node-") && strings.HasSuffix(name, ".jsonl")
 	})
+	if err != nil {
+		return nil, err
+	}
+	if len(traces) == 0 {
+		return nil, fmt.Errorf("%s: no node traces", dir)
+	}
+	return traces, nil
 }
 
 func LoadJoiners(dir string) ([]NodeTrace, error) {
@@ -49,6 +56,20 @@ func loadMatching(dir string, keep func(string) bool) ([]NodeTrace, error) {
 	}
 	sort.Slice(traces, func(i, j int) bool { return traces[i].Node < traces[j].Node })
 	return traces, nil
+}
+
+func RequireFiles(dir string, names []string) error {
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("missing %s", name)
+		}
+		if info.Size() == 0 {
+			return fmt.Errorf("empty %s", name)
+		}
+	}
+	return nil
 }
 
 func LoadFile(path string) (NodeTrace, error) {

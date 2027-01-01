@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/analysis"
 )
@@ -21,19 +22,30 @@ func main() {
 func run() error {
 	dir := flag.String("dir", "", "one run directory")
 	runs := flag.String("runs", "", "directory of run subdirectories")
+	expect := flag.String("expect", "", "comma-separated required event files")
+	requirePeers := flag.Bool("require-peers", false, "fail if every node has 0 peers")
 	jsonOut := flag.Bool("json", false, "print JSON only")
 	flag.Parse()
 	if *runs != "" {
-		return analyzeRuns(*runs, *jsonOut)
+		return analyzeRuns(*runs, *expect, *requirePeers, *jsonOut)
 	}
 	if *dir == "" {
 		return fmt.Errorf("provide --dir or --runs")
+	}
+	if err := requireExpected(*dir, *expect); err != nil {
+		return err
 	}
 	traces, err := analysis.LoadDir(*dir)
 	if err != nil {
 		return err
 	}
-	result := analysis.AnalyzeRun(traces)
+	result, err := analysis.AnalyzeRun(traces)
+	if err != nil {
+		return err
+	}
+	if *requirePeers && peerTotal(result) == 0 {
+		return fmt.Errorf("peer count is 0")
+	}
 	joiners, err := analysis.AnalyzeJoiners(*dir)
 	if err != nil {
 		return err
@@ -55,7 +67,29 @@ func run() error {
 	return enc.Encode(payload)
 }
 
-func analyzeRuns(root string, jsonOnly bool) error {
+func requireExpected(dir, expect string) error {
+	if strings.TrimSpace(expect) == "" {
+		return nil
+	}
+	var names []string
+	for _, name := range strings.Split(expect, ",") {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return analysis.RequireFiles(dir, names)
+}
+
+func peerTotal(result analysis.RunMetrics) int {
+	total := 0
+	for _, n := range result.PeerCount {
+		total += n
+	}
+	return total
+}
+
+func analyzeRuns(root, expect string, requirePeers, jsonOnly bool) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
@@ -72,14 +106,21 @@ func analyzeRuns(root string, jsonOnly bool) error {
 	var after []analysis.AfterKill
 	for _, name := range names {
 		dir := filepath.Join(root, name)
+		if err := requireExpected(dir, expect); err != nil {
+			return err
+		}
 		traces, err := analysis.LoadDir(dir)
 		if err != nil {
 			return err
 		}
-		if len(traces) == 0 {
-			continue
+		result, err := analysis.AnalyzeRun(traces)
+		if err != nil {
+			return err
 		}
-		runs = append(runs, analysis.AnalyzeRun(traces))
+		if requirePeers && peerTotal(result) == 0 {
+			return fmt.Errorf("%s: peer count is 0", name)
+		}
+		runs = append(runs, result)
 		js, err := analysis.AnalyzeJoiners(dir)
 		if err != nil {
 			return err
@@ -92,6 +133,9 @@ func analyzeRuns(root string, jsonOnly bool) error {
 			}
 			after = append(after, *ak)
 		}
+	}
+	if len(runs) == 0 {
+		return fmt.Errorf("no runs in %s", root)
 	}
 	payload := map[string]any{"aggregate": analysis.AggregateRuns(runs), "runs": runs, "joiners": joiners, "after_kill": after}
 	if !jsonOnly {

@@ -12,7 +12,6 @@ const (
 	EventPeerDiscovered  = "peer_discovered"
 	EventPeerConnected   = "peer_connected"
 	EventFirstGraft      = "first_graft"
-	EventMeshPeer        = "mesh_peer"
 	EventMessagePublish  = "message_published"
 	EventMessageReceived = "message_received"
 	EventStop            = "stop"

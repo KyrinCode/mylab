@@ -49,11 +49,19 @@ run_compose() {
   compose up -d "$@"
   wait_nodes
   compose logs --no-color >"$dir/compose.log"
-  if ! ls "$dir"/node-*.jsonl >/dev/null 2>&1; then
-    echo "no node event files in $dir" >&2
-    return 1
-  fi
   compose down --remove-orphans >/dev/null 2>&1 || true
+}
+
+require_files() {
+  local dir="$1"
+  shift
+  local name
+  for name in "$@"; do
+    if [[ ! -s "$dir/$name" ]]; then
+      echo "missing $name in $dir" >&2
+      return 1
+    fi
+  done
 }
 
 local_network() {
@@ -106,13 +114,13 @@ run_kill_subnets() {
   compose down --remove-orphans >/dev/null 2>&1 || true
 }
 
-check_subnet_prereqs() {
+check_host_prereqs() {
   local missing=0
   if [[ -f /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
     local bridge_nf
     bridge_nf="$(cat /proc/sys/net/bridge/bridge-nf-call-iptables)"
     if [[ "$bridge_nf" != "0" ]]; then
-      echo "subnet prerequisite missing: net.bridge.bridge-nf-call-iptables=$bridge_nf (need 0)" >&2
+      echo "host prerequisite missing: net.bridge.bridge-nf-call-iptables=$bridge_nf (need 0)" >&2
       missing=1
     fi
   fi
@@ -120,7 +128,7 @@ check_subnet_prereqs() {
     local policy
     policy="$(sudo iptables-legacy -L FORWARD -n | awk '/^Chain FORWARD/{print $4}' | tr -d ')')"
     if [[ "$policy" == "DROP" ]]; then
-      echo "subnet prerequisite missing: iptables-legacy FORWARD policy is DROP (need ACCEPT)" >&2
+      echo "host prerequisite missing: iptables-legacy FORWARD policy is DROP (need ACCEPT)" >&2
       missing=1
     fi
   fi
@@ -137,7 +145,7 @@ check_subnet_prereqs() {
     fi
     return 0
   fi
-  echo "Two-subnet scenarios need the host settings documented in README 运行. Rerun with APPLY_HOST_NET=1 to apply them." >&2
+  echo "Docker scenarios need the host settings documented in README 运行. Rerun with APPLY_HOST_NET=1 to apply them." >&2
   exit 1
 }
 
@@ -165,8 +173,10 @@ run_scenario() {
       export DISCOVERY=both DHT_MODE=server DURATION=16s PUBLISH_DELAY=6s PUBLISH_COUNT=8 WAIT_BOOTSTRAP_FILE=/data/bootnode.addr COMPOSE_PROFILE=local-dht
       run_compose "$dir"
       ;;
-    wrong-rendezvous)
-      export DISCOVERY=dht DHT_MODE=server DURATION=14s PUBLISH_DELAY=8s PUBLISH_COUNT=4 WAIT_BOOTSTRAP_FILE=/data/bootnode.addr COMPOSE_PROFILE=local-dht
+    wrong-rendezvous|wrong-rendezvous-auto)
+      mode=server
+      [[ "$scenario" == "wrong-rendezvous-auto" ]] && mode=auto
+      export DISCOVERY=dht DHT_MODE="$mode" DURATION=14s PUBLISH_DELAY=8s PUBLISH_COUNT=4 WAIT_BOOTSTRAP_FILE=/data/bootnode.addr COMPOSE_PROFILE=local-dht
       export RENDEZVOUS_1=mylab/gossip-discovery/wrong-1 RENDEZVOUS_2=mylab/gossip-discovery/wrong-2
       export RENDEZVOUS_3=mylab/gossip-discovery/wrong-3 RENDEZVOUS_4=mylab/gossip-discovery/wrong-4
       export RENDEZVOUS_5=mylab/gossip-discovery/wrong-5
@@ -192,7 +202,23 @@ run_scenario() {
       exit 1
       ;;
   esac
-  "$ROOT/bin/analyze" --dir "$dir" --json >"$dir/metrics.json"
+  local expect peers_flag=--require-peers
+  case "$scenario" in
+    mdns-subnets|dht-subnets|dht-subnets-kill-bootnode)
+      expect="node-a-1.jsonl,node-a-2.jsonl,node-a-3.jsonl,node-b-1.jsonl,node-b-2.jsonl"
+      ;;
+    kill-bootnode|kill-bootnode-auto)
+      expect="node-1.jsonl,node-2.jsonl,node-3.jsonl,node-4.jsonl,node-5.jsonl,joiner-survivor.jsonl,joiner-dead-boot.jsonl"
+      ;;
+    no-bootstrap|wrong-rendezvous-auto)
+      expect="node-1.jsonl,node-2.jsonl,node-3.jsonl,node-4.jsonl,node-5.jsonl"
+      peers_flag=""
+      ;;
+    *)
+      expect="node-1.jsonl,node-2.jsonl,node-3.jsonl,node-4.jsonl,node-5.jsonl"
+      ;;
+  esac
+  "$ROOT/bin/analyze" --dir "$dir" --expect "$expect" $peers_flag --json >"$dir/metrics.json"
 }
 
 if ! $DOCKER info >/dev/null 2>&1; then
@@ -200,17 +226,25 @@ if ! $DOCKER info >/dev/null 2>&1; then
   exit 1
 fi
 
-scenarios=(${SCENARIOS:-mdns dht-server dht-auto both wrong-rendezvous no-bootstrap kill-bootnode kill-bootnode-auto mdns-subnets dht-subnets dht-subnets-kill-bootnode})
-for scenario in "${scenarios[@]}"; do
-  case "$scenario" in
-    mdns-subnets|dht-subnets|dht-subnets-kill-bootnode) check_subnet_prereqs; break ;;
-  esac
-done
+check_host_prereqs
+
+scenarios=(${SCENARIOS:-mdns dht-server dht-auto both wrong-rendezvous wrong-rendezvous-auto no-bootstrap kill-bootnode kill-bootnode-auto mdns-subnets dht-subnets dht-subnets-kill-bootnode})
 
 for scenario in "${scenarios[@]}"; do
   for run in $(seq 1 "$RUNS"); do
     run_scenario "$scenario" "$run"
   done
   echo "===== $scenario ====="
-  "$ROOT/bin/analyze" --runs "$OUT/$scenario"
+  expect="node-1.jsonl,node-2.jsonl,node-3.jsonl,node-4.jsonl,node-5.jsonl"
+  peers_flag=--require-peers
+  case "$scenario" in
+    mdns-subnets|dht-subnets|dht-subnets-kill-bootnode)
+      expect="node-a-1.jsonl,node-a-2.jsonl,node-a-3.jsonl,node-b-1.jsonl,node-b-2.jsonl"
+      ;;
+    kill-bootnode|kill-bootnode-auto)
+      expect="node-1.jsonl,node-2.jsonl,node-3.jsonl,node-4.jsonl,node-5.jsonl,joiner-survivor.jsonl,joiner-dead-boot.jsonl"
+      ;;
+    no-bootstrap|wrong-rendezvous-auto) peers_flag="" ;;
+  esac
+  "$ROOT/bin/analyze" --runs "$OUT/$scenario" --expect "$expect" $peers_flag
 done

@@ -6,9 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/runtime"
 )
+
+type dial struct {
+	ts     int64
+	source string
+}
 
 type RunMetrics struct {
 	Nodes                            int                       `json:"nodes"`
@@ -47,7 +53,7 @@ type connRec struct {
 	ts        int64
 }
 
-func AnalyzeRun(traces []NodeTrace) RunMetrics {
+func AnalyzeRun(traces []NodeTrace) (RunMetrics, error) {
 	m := RunMetrics{
 		Nodes: len(traces), PeerCount: map[string]int{}, MDNSPeers: map[string]int{},
 		RendezvousPeers: map[string]int{}, MeshSize: map[string]int{},
@@ -55,7 +61,7 @@ func AnalyzeRun(traces []NodeTrace) RunMetrics {
 		FirstDiscoveryWins: map[string]int{},
 	}
 	if len(traces) == 0 {
-		return m
+		return m, fmt.Errorf("no node traces")
 	}
 
 	byPeer := map[string]NodeTrace{}
@@ -77,9 +83,9 @@ func AnalyzeRun(traces []NodeTrace) RunMetrics {
 		m.LaunchStaggerMs = nsToMs(maxStart - minStart)
 	}
 
-	outbound := map[string]map[string]string{}
+	outbound := map[string]map[string][]dial{}
 	for _, tr := range traces {
-		outbound[tr.PeerID] = map[string]string{}
+		outbound[tr.PeerID] = map[string][]dial{}
 		for _, ev := range tr.Events {
 			if ev.Type != runtime.EventPeerConnected {
 				continue
@@ -90,7 +96,7 @@ func AnalyzeRun(traces []NodeTrace) RunMetrics {
 			remote, _ := ev.Fields["remote_peer"].(string)
 			src := sourceOf(ev)
 			if remote != "" && src != "" && src != runtime.SourceUnknown {
-				outbound[tr.PeerID][remote] = src
+				outbound[tr.PeerID][remote] = append(outbound[tr.PeerID][remote], dial{ts: ev.TsUnixNano, source: src})
 			}
 		}
 	}
@@ -135,7 +141,7 @@ func AnalyzeRun(traces []NodeTrace) RunMetrics {
 				src := sourceOf(ev)
 				dir, _ := ev.Fields["direction"].(string)
 				if src == runtime.SourceUnknown && dir == "inbound" {
-					if back, ok := outbound[remote][tr.PeerID]; ok {
+					if back, ok := nearestDial(outbound[remote][tr.PeerID], ev.TsUnixNano, 2*time.Second); ok {
 						src = back
 					}
 				}
@@ -329,7 +335,23 @@ func AnalyzeRun(traces []NodeTrace) RunMetrics {
 	if len(m.FirstDiscoveryWins) == 0 {
 		m.FirstDiscoveryWins = nil
 	}
-	return m
+	return m, nil
+}
+
+func nearestDial(dials []dial, at int64, window time.Duration) (string, bool) {
+	best := ""
+	bestDelta := int64(window) + 1
+	for _, d := range dials {
+		delta := d.ts - at
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta <= int64(window) && delta < bestDelta {
+			best = d.source
+			bestDelta = delta
+		}
+	}
+	return best, best != ""
 }
 
 type Aggregate struct {
@@ -637,21 +659,6 @@ func meanMap(values map[string]int) (float64, bool) {
 		sum += float64(c)
 	}
 	return sum / float64(len(values)), true
-}
-
-func minMap(values map[string]int) (float64, bool) {
-	if len(values) == 0 {
-		return 0, false
-	}
-	min := 0
-	first := true
-	for _, c := range values {
-		if first || c < min {
-			min = c
-			first = false
-		}
-	}
-	return float64(min), true
 }
 
 func asUint(v any) uint64 {

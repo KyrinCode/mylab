@@ -102,6 +102,14 @@ func ParseBootstrap(raw string) ([]peer.AddrInfo, error) {
 	return out, nil
 }
 
+func NewHost(listen string, priv crypto.PrivKey) (host.Host, error) {
+	return newHost(listen, priv)
+}
+
+func BootstrapAddr(h host.Host) string {
+	return joinAddrs(dialableAddrs(listenAddrs(h)))
+}
+
 func LoadOrCreateKey(path string) (crypto.PrivKey, error) {
 	if path == "" {
 		priv, _, err := crypto.GenerateKeyPair(crypto.Ed25519, -1)

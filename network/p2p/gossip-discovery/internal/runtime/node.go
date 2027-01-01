@@ -112,23 +112,6 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		return err
 	}
 	defer gs.Close()
-	meshSize := 0
-	meshDone := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				close(meshDone)
-				return
-			case <-ticker.C:
-				if n := gs.meshSize(); n > meshSize {
-					meshSize = n
-				}
-			}
-		}
-	}()
 
 	seen := map[string]struct{}{}
 	var seenMu sync.Mutex
@@ -169,15 +152,34 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		defer kdht.Close()
 	}
 
+	var meshMu sync.Mutex
+	meshSize := gs.meshSize()
+	meshDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				close(meshDone)
+				return
+			case <-ticker.C:
+				meshMu.Lock()
+				meshSize = gs.meshSize()
+				meshMu.Unlock()
+			}
+		}
+	}()
+
 	if err := publishLoop(ctx, gs, cfg, log); err != nil {
 		return err
 	}
 	<-ctx.Done()
 	<-meshDone
-	if n := gs.meshSize(); n > meshSize {
-		meshSize = n
-	}
-	writer.Emit(EventStop, map[string]any{"connected": len(h.Network().Peers()), "mesh_size": meshSize})
+	meshMu.Lock()
+	finalMesh := meshSize
+	meshMu.Unlock()
+	writer.Emit(EventStop, map[string]any{"mesh_size": finalMesh})
 	return nil
 }
 
