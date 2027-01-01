@@ -1,209 +1,204 @@
-"""一次 fetch 的编排。骨架实现最短成功路径，供 FakeDriver 测试。"""
+"""一次 fetch 的编排。全局一把锁，作业记在内存里。"""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from stealth_fetch.challenge.cloudflare import CloudflareChallengeHandler
+from stealth_fetch.cloudflare import CloudflareChallenge
+from stealth_fetch.credentials import CredentialStore
+from stealth_fetch.driver import BrowserDriver
 from stealth_fetch.errors import ErrorCode, FetchError, error_layer
-from stealth_fetch.models import (
-    FetchRequest,
-    FetchResult,
-    LaunchSpec,
-    SessionState,
-)
-from stealth_fetch.observability.trace import TraceRecorder
-from stealth_fetch.plugin.context import RuntimePluginContext
-from stealth_fetch.plugin.registry import PluginRegistry
-from stealth_fetch.plugin.scope import assert_navigation_domain, assert_request_domain
-from stealth_fetch.protocols import BrowserDriver, ChallengeHandler, CredentialStore, HumanInputBroker
-from stealth_fetch.session.browser_pool import BrowserPool
-from stealth_fetch.session.manager import SessionManager
+from stealth_fetch.models import FetchRequest, FetchResult, Job, JobState, SessionState
+from stealth_fetch.plugins import PluginRegistry, RuntimePluginContext
+from stealth_fetch.session import SessionManager
+
+log = logging.getLogger("stealth_fetch")
 
 
-class _ChallengeContext:
-    def __init__(self, timeout_s: float, trace_id: str) -> None:
-        self.remaining_timeout_s = timeout_s
-        self.trace_id = trace_id
-
-    async def ask_human_takeover(self, prompt: str, timeout_s: float) -> bool:
-        _ = (prompt, timeout_s)
-        return False
-
-
-class FetchOrchestrator:
+class FetchService:
     def __init__(
         self,
         *,
         driver: BrowserDriver,
         sessions: SessionManager,
         plugins: PluginRegistry,
-        broker: HumanInputBroker,
         credentials: CredentialStore,
-        challenges: list[ChallengeHandler] | None = None,
-        auto_relogin: bool = True,
-        debug_return_cookies: bool = False,
-        idle_active_check_minutes: float = 30.0,
-        soft_fail_retries: int = 1,
-        browser_pool: BrowserPool | None = None,
+        challenge: CloudflareChallenge | None = None,
+        sync_wait_s: float = 25.0,
+        human_input_timeout_s: float = 180.0,
     ) -> None:
         self.driver = driver
         self.sessions = sessions
         self.plugins = plugins
-        self.broker = broker
         self.credentials = credentials
-        self.challenges = challenges or [CloudflareChallengeHandler()]
-        self.auto_relogin = auto_relogin
-        self.debug_return_cookies = debug_return_cookies
-        self.idle_active_check_minutes = idle_active_check_minutes
-        self.soft_fail_retries = soft_fail_retries
-        self.browser_pool = browser_pool or BrowserPool(driver)
+        self.challenge = challenge or CloudflareChallenge()
+        self.sync_wait_s = sync_wait_s
+        self.human_input_timeout_s = human_input_timeout_s
+        self.jobs: dict[str, Job] = {}
+        self._lock = asyncio.Lock()
+        self._last_plugin_fetch: dict[str, float] = {}
 
-    async def fetch(self, request: FetchRequest) -> FetchResult:
-        started = time.perf_counter()
-        job_id = str(uuid4())
-        trace_id = str(uuid4())
-        trace = TraceRecorder(trace_id)
-        session_id = request.session_id
-        acquired = False
+    def get_job(self, job_id: str) -> Job:
         try:
-            request.validate()
-            async with self.sessions.hold(session_id) as session:
-                plugin = self.plugins.route(request.url, session.site_id)
-                assert_request_domain(request.url, plugin.allowed_domains)
-                spec = LaunchSpec(
-                    user_data_dir=session.user_data_dir,
-                    proxy=session.proxy,
-                    headed=True,
-                    no_viewport=True,
-                )
-                handle = await self.browser_pool.acquire(session, spec)
-                acquired = True
-                ctx = RuntimePluginContext(
-                    session=session,
-                    plugin=plugin,
-                    driver=self.driver,
-                    handle=handle,
-                    broker=self.broker,
-                    credentials=self.credentials,
-                )
-                await plugin.before_fetch(ctx, request)
-                if self.sessions.needs_active_check(
-                    session,
-                    idle_minutes=self.idle_active_check_minutes,
-                    sensitive=request.sensitive,
-                ):
-                    # TODO: 主动检查应打开账户页，而不是复用当前业务页。
-                    if not await plugin.is_logged_in(self.driver, handle):
-                        await self._relogin_or_raise(session, plugin, ctx)
-                    session.last_active_check_at = datetime.now(timezone.utc)
+            return self.jobs[job_id]
+        except KeyError as exc:
+            raise FetchError(ErrorCode.INVALID_REQUEST, f"unknown job: {job_id}") from exc
 
-                nav = await self.driver.goto(handle, request.url, request.timeout_s)
-                vendor = await self._clear_challenges(handle, request.timeout_s, trace, session)
-                nav_url = await self.driver.current_url(handle)
-                assert_navigation_domain(nav_url, plugin.allowed_domains)
-                html = await self.driver.content(handle)
-                passive = plugin.passive_logged_in(final_url=nav.final_url, html=html)
-                if passive is False:
-                    await self._relogin_or_raise(session, plugin, ctx)
-                    nav = await self.driver.goto(handle, request.url, request.timeout_s)
-                    vendor = await self._clear_challenges(
-                        handle, request.timeout_s, trace, session
-                    )
-                    nav_url = await self.driver.current_url(handle)
-                    assert_navigation_domain(nav_url, plugin.allowed_domains)
-                    html = await self.driver.content(handle)
-                    if plugin.passive_logged_in(final_url=nav.final_url, html=html) is False:
-                        raise FetchError(ErrorCode.LOGIN_REQUIRED, "still logged out after login")
+    def submit_input(self, job_id: str, value: str) -> Job:
+        job = self.get_job(job_id)
+        if job.state is not JobState.NEEDS_INPUT or job.waiter is None:
+            raise FetchError(ErrorCode.INVALID_REQUEST, "job is not waiting for input")
+        if not job.waiter.done():
+            job.waiter.set_result(value)
+        job.state = JobState.RUNNING
+        job.human_input = None
+        return job
 
-                screenshot = (
-                    await self.driver.screenshot(handle)
-                    if "screenshot" in request.returns
-                    else None
-                )
-                cookies = await self.driver.cookies(handle) if self.debug_return_cookies else None
-                session.last_ok_at = datetime.now(timezone.utc)
-                session.last_used_at = session.last_ok_at
-                session.fetch_count += 1
-                result = FetchResult(
-                    ok=True,
-                    job_id=job_id,
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    final_url=nav.final_url,
-                    html=html if "html" in request.returns else None,
-                    screenshot_png=screenshot,
-                    cookies=cookies,
-                    challenge_vendor=vendor,
-                    target_status=nav.status,
-                    trace_ref=trace_id,
-                    elapsed_ms=int((time.perf_counter() - started) * 1000),
-                )
-                return await plugin.after_fetch(ctx, result)
+    async def fetch(self, request: FetchRequest) -> Job:
+        request.validate()
+        job = Job(job_id=str(uuid4()), request=request)
+        self.jobs[job.job_id] = job
+        asyncio.create_task(self._run(job))
+        try:
+            await asyncio.wait_for(self._wait_until_settled(job), timeout=self.sync_wait_s)
+        except TimeoutError:
+            pass
+        return job
+
+    async def _wait_until_settled(self, job: Job) -> None:
+        while job.state in {JobState.RUNNING, JobState.NEEDS_INPUT}:
+            if job.state is JobState.NEEDS_INPUT:
+                return
+            await asyncio.sleep(0.01)
+
+    async def _run(self, job: Job) -> None:
+        started = time.perf_counter()
+        request = job.request
+        try:
+            if self._lock.locked():
+                raise FetchError(ErrorCode.SESSION_LOCKED, "another fetch is running")
+            async with self._lock:
+                result = await self._execute(job)
         except FetchError as exc:
-            trace.event(exc.code.value)
+            log.warning("fetch failed job=%s code=%s", job.job_id, exc.code.value)
             result = FetchResult.failure(
-                job_id=job_id,
-                trace_id=trace_id,
-                session_id=session_id,
+                job_id=job.job_id,
+                session_id=request.session_id,
                 code=exc.code,
                 message=exc.message,
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
-                screenshot_ref=f"{trace_id}.png",
+                screenshot_ref=f"{job.job_id}.png",
             )
-            if error_layer(exc.code).value == "service":
-                return result
-            return result
-        finally:
-            if acquired:
-                await self.browser_pool.release(session_id)
+        job.result = result
+        if result.ok:
+            job.state = JobState.DONE
+        elif result.error_code is ErrorCode.HUMAN_INPUT_TIMEOUT:
+            job.state = JobState.EXPIRED
+        else:
+            job.state = JobState.FAILED
 
-    async def _relogin_or_raise(self, session: object, plugin: object, ctx: object) -> None:
-        if not self.auto_relogin:
-            raise FetchError(ErrorCode.LOGIN_REQUIRED, "session is logged out")
-        session.state = SessionState.LOGGING_IN  # type: ignore[attr-defined]
-        outcome = await plugin.login(ctx)  # type: ignore[attr-defined]
-        if not outcome.ok:
-            session.state = SessionState.UNHEALTHY  # type: ignore[attr-defined]
-            raise FetchError(
-                outcome.error_code or ErrorCode.LOGIN_FAILED,
-                outcome.message or "login failed",
+    async def _execute(self, job: Job) -> FetchResult:
+        started = time.perf_counter()
+        request = job.request
+        session = self.sessions.get(request.session_id)
+        plugin = self.plugins.route(request.url, session.site_id)
+        await self._respect_interval(plugin.site_id, plugin.min_interval_s)
+        handle = await self.sessions.acquire_browser(session)
+        try:
+            ctx = RuntimePluginContext(
+                session=session,
+                driver=self.driver,
+                handle=handle,
+                credentials=self.credentials,
+                job=job,
             )
-        session.state = SessionState.BUSY  # type: ignore[attr-defined]
-        # TODO: 登录成功后立即 persist profile。
-
-    async def _clear_challenges(
-        self, handle: object, timeout_s: float, trace: TraceRecorder, session: object
-    ) -> str | None:
-        ctx = _ChallengeContext(timeout_s, trace.trace_id)
-        attempts = 0
-        while True:
-            handled = False
-            for handler in self.challenges:
-                detection = await handler.detect(self.driver, handle)  # type: ignore[arg-type]
-                if detection is None:
-                    continue
-                handled = True
-                trace.event(f"challenge:{handler.vendor}:{detection.kind}")
-                outcome = await handler.resolve(self.driver, handle, detection, ctx)  # type: ignore[arg-type]
-                if outcome.cleared:
-                    return handler.vendor
-                if outcome.fail_kind == "hard" or outcome.error_code == ErrorCode.BLOCKED:
-                    await self.sessions.enter_cooldown(
-                        session,  # type: ignore[arg-type]
-                        reason=outcome.message or "hard block",
+            nav = await self.driver.goto(handle, request.url, request.timeout_s)
+            await self._clear_challenge(handle, request)
+            html = await self.driver.content(handle)
+            logged_in = plugin.passive_logged_in(final_url=nav.final_url, html=html)
+            if logged_in is False or session.state is SessionState.NEEDS_LOGIN:
+                self.sessions.mark_needs_login(session)
+                outcome = await plugin.login(ctx)
+                if not outcome.ok:
+                    raise FetchError(
+                        outcome.error_code or ErrorCode.LOGIN_REQUIRED,
+                        outcome.message or "login failed",
                     )
-                    # TODO: 经 Broker notify 所有者。
-                    raise FetchError(ErrorCode.BLOCKED, outcome.message or "blocked")
-                attempts += 1
-                if attempts <= self.soft_fail_retries:
-                    # TODO: wait + reload。骨架只再 detect 一次。
-                    break
-                raise FetchError(
-                    outcome.error_code or ErrorCode.CHALLENGE_FAILED,
-                    outcome.message or "challenge failed",
-                )
-            if not handled:
-                return None
+                self.sessions.mark_ready(session)
+                nav = await self.driver.goto(handle, request.url, request.timeout_s)
+                await self._clear_challenge(handle, request)
+                html = await self.driver.content(handle)
+                if plugin.passive_logged_in(final_url=nav.final_url, html=html) is False:
+                    raise FetchError(ErrorCode.LOGIN_REQUIRED, "still logged out after login")
+            screenshot = await self.driver.screenshot(handle) if request.want_screenshot else None
+            session.last_fetch_at = datetime.now(timezone.utc)
+            session.fetch_count += 1
+            self._last_plugin_fetch[plugin.site_id] = time.monotonic()
+            return FetchResult(
+                ok=True,
+                job_id=job.job_id,
+                session_id=session.session_id,
+                final_url=nav.final_url,
+                html=html,
+                screenshot_png=screenshot,
+                target_status=nav.status,
+                elapsed_ms=int((time.perf_counter() - started) * 1000),
+            )
+        except FetchError:
+            try:
+                shot = await self.driver.screenshot(handle)
+                log.info("saved failure screenshot for job %s (%d bytes)", job.job_id, len(shot))
+            except Exception:
+                log.exception("failed to capture screenshot")
+            raise
+        except Exception as exc:
+            raise FetchError(ErrorCode.INTERNAL, str(exc)) from exc
+        finally:
+            await self.sessions.release_browser(session.session_id)
+
+    async def _respect_interval(self, site_id: str, min_interval_s: float) -> None:
+        last = self._last_plugin_fetch.get(site_id)
+        if last is None or min_interval_s <= 0:
+            return
+        wait = min_interval_s - (time.monotonic() - last)
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    async def _clear_challenge(self, handle: object, request: FetchRequest) -> None:
+        detection = await self.challenge.detect(self.driver, handle)  # type: ignore[arg-type]
+        if detection is None:
+            return
+        outcome = await self.challenge.resolve(self.driver, handle, detection)  # type: ignore[arg-type]
+        if outcome.cleared:
+            return
+        if outcome.fail_kind == "hard" or outcome.error_code is ErrorCode.BLOCKED:
+            session = self.sessions.get(request.session_id, check_cooldown=False)
+            self.sessions.enter_cooldown(session)
+            raise FetchError(ErrorCode.BLOCKED, outcome.message or "blocked")
+        await asyncio.sleep(0)  # skeleton: real driver waits before reload
+        await self.driver.reload(handle, request.timeout_s)  # type: ignore[arg-type]
+        detection = await self.challenge.detect(self.driver, handle)  # type: ignore[arg-type]
+        if detection is None:
+            return
+        outcome = await self.challenge.resolve(self.driver, handle, detection)  # type: ignore[arg-type]
+        if outcome.cleared:
+            return
+        if outcome.fail_kind == "hard" or outcome.error_code is ErrorCode.BLOCKED:
+            session = self.sessions.get(request.session_id, check_cooldown=False)
+            self.sessions.enter_cooldown(session)
+            raise FetchError(ErrorCode.BLOCKED, outcome.message or "blocked")
+        raise FetchError(ErrorCode.CHALLENGE_FAILED, outcome.message or "challenge failed")
+
+
+def job_http_status(job: Job) -> int:
+    if job.state in {JobState.RUNNING, JobState.NEEDS_INPUT}:
+        return 202
+    if job.result and job.result.error_code and error_layer(job.result.error_code).value == "service":
+        from stealth_fetch.errors import http_status_for
+
+        return http_status_for(job.result.error_code)
+    return 200

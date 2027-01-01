@@ -15,6 +15,9 @@ api = ["fastapi>=0.115", "uvicorn>=0.32", "pydantic>=2.9"]
 browser = ["patchright>=1.49"]
 dev = ["pytest>=8.3"]
 
+[project.scripts]
+stealth-fetch-cli = "stealth_fetch.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

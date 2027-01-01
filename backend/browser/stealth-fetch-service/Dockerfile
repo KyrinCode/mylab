@@ -41,6 +41,7 @@ COPY src ./src
 COPY plugins ./plugins
 COPY config.example.yaml ./
 COPY deploy/entrypoint.sh /entrypoint.sh
+# VNC 由 entrypoint 按需启动，不进入业务代码。
 
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir -e ".[api,browser]"

@@ -1,57 +1,37 @@
-"""示例站点插件。不访问真实网站，只演示登录、被动检查与 ask_human 边界。"""
+"""示例站点插件。不访问真实网站。"""
 
 from __future__ import annotations
 
 from stealth_fetch.errors import ErrorCode
-from stealth_fetch.models import FetchRequest, FetchResult, LoginOutcome
-from stealth_fetch.plugin.scope import url_allowed
-from stealth_fetch.protocols import BrowserDriver, PluginContext
+from stealth_fetch.models import LoginOutcome
+from stealth_fetch.plugins import PluginContext, host_matches, hostname_of
 
 
 class SampleSitePlugin:
     site_id = "sample"
     allowed_domains = ("sample.test", "accounts.sample.test")
-    credential_prefixes = ("vault/sample",)
-    login_url_prefix = "https://sample.test/login"
-    logged_in_marker = "data-logged-in"
-    logged_out_markers = ("data-login-form",)
+    min_interval_s = 0.0
 
-    def matches(self, url: str) -> bool:
-        return url_allowed(url, self.allowed_domains, allow_service_hosts=False)
-
-    def allows_navigation(self, url: str) -> bool:
-        return url_allowed(url, self.allowed_domains, allow_service_hosts=True)
+    def matches_host(self, url: str) -> bool:
+        host = hostname_of(url)
+        return any(host_matches(host, pattern) for pattern in self.allowed_domains)
 
     def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
-        if final_url.startswith(self.login_url_prefix) or "accounts.sample.test" in final_url:
+        if final_url.startswith("https://sample.test/login") or "accounts.sample.test" in final_url:
             return False
-        if any(marker in html for marker in self.logged_out_markers):
+        if "data-login-form" in html:
             return False
-        if self.logged_in_marker in html:
+        if "data-logged-in" in html:
             return True
         return False
 
-    async def is_logged_in(self, driver: BrowserDriver, handle: object) -> bool:
-        html = await driver.content(handle)  # type: ignore[arg-type]
-        url = await driver.current_url(handle)  # type: ignore[arg-type]
-        return self.passive_logged_in(final_url=url, html=html) is True
-
     async def login(self, ctx: PluginContext) -> LoginOutcome:
         creds = await ctx.credentials()
-        # 骨架不操作真实表单。真实插件会在这里填用户名密码。
         _ = creds.username
-        totp = await ctx.totp_code()
-        if totp is None:
-            reply = await ctx.ask_human("otp", "请输入示例站点 OTP", timeout_s=30.0)
-            if reply.timed_out:
-                return LoginOutcome(ok=False, error_code=ErrorCode.HUMAN_INPUT_TIMEOUT)
-            if reply.rejected or not reply.value:
-                return LoginOutcome(ok=False, error_code=ErrorCode.HUMAN_INPUT_REJECTED)
+        code = await ctx.ask_human("text", "请输入示例站点 OTP", timeout_s=30.0)
+        if not code:
+            return LoginOutcome(ok=False, error_code=ErrorCode.LOGIN_REQUIRED)
         return LoginOutcome(ok=True)
 
-    async def before_fetch(self, ctx: PluginContext, request: FetchRequest) -> None:
-        _ = (ctx, request)
-
-    async def after_fetch(self, ctx: PluginContext, result: FetchResult) -> FetchResult:
-        _ = ctx
-        return result
+    async def active_logged_in(self, driver: object, handle: object) -> bool | None:
+        return None

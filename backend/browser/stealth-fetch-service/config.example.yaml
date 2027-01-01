@@ -1,70 +1,12 @@
-server:
-  host: 127.0.0.1
-  port: 8080
-  public_base_url: http://127.0.0.1:8080
-  sync_wait_s: 25
-
-runtime:
-  mode: local                 # local | docker
-  display: ":99"              # 仅 docker 模式使用
-  worker_count: 1
-  data_dir: ./data
-  hide_window: false          # macOS --window-position 未验证，保持关闭
-
-browser:
-  driver: patchright
-  channel: chrome
-  executable_path: null
-  headed: true
-  no_viewport: true
-  chrome_args_policy: patchright_default_only
-  recycle_after_fetches: null   # 默认关闭；需要抑制内存增长时再设正整数
-
-sessions:
-  auto_relogin: true
-  passive_login_check: true
-  idle_active_check_minutes: 30
-  profile_root: ./data/profiles
-  cooldown_s: 1800
-  one_profile_per_session: true  # 每个站点账号 / 会话独占一份 persistent profile
-
-queue:
-  backend: memory
-  default_timeout_s: 60
-
-challenge:
-  soft_fail_retries: 1
-  soft_fail_wait_s: 3
-
-human_input:
-  broker: terminal
-  default_timeout_s: 180
-
-remote_display:
-  vnc_enabled: false            # local 模式保持 false；docker 需要看屏幕时再开
-  novnc_enabled: false          # 仅手机或其他设备用浏览器查看时打开
-  bind_host: 127.0.0.1
-  vnc_port: 5900
-  novnc_port: 6080
-  password_required: true
-  view_only_default: true
-  auto_stop_s: 300
-  remote_access: ssh_or_tailscale
-
-credentials:
-  backend: env
-
-egress:
-  proxy_pool_enabled: false   # 家宽默认直连；配置代理池后仍遵守一会话一固定出口
-
-rate_limit:
-  default_per_minute: 6
-  per_site: {}
-
-debug:
-  return_cookies: false
-
-observability:
-  log_level: info
-  screenshot_on_failure: true
-  trace_dir: ./data/traces
+host: 127.0.0.1
+port: 8080
+sync_wait_s: 25
+data_dir: ./data
+profile_root: ./data/profiles
+proxy: null
+recycle_after_fetches: null
+cooldown_s: 1800
+human_input_timeout_s: 180
+headed: true
+channel: chrome
+executable_path: null
