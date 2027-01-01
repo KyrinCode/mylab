@@ -23,8 +23,12 @@ func main() {
 func run() error {
 	listen := flag.String("listen", hostutil.DefaultListen, "listen multiaddr")
 	keyFile := flag.String("key-file", "", "optional private key file for a stable peer ID")
-	addrFile := flag.String("addr-file", "", "write the preferred bootstrap multiaddr to this file")
+	addrFile := flag.String("addr-file", "", "write dialable bootstrap multiaddrs to this file")
 	flag.Parse()
+
+	if *listen == "" {
+		return fmt.Errorf("listen address is required")
+	}
 
 	priv, err := hostutil.LoadOrCreateKey(*keyFile)
 	if err != nil {
@@ -50,13 +54,14 @@ func run() error {
 	for _, addr := range addrs {
 		fmt.Println(hostutil.FormatListenAddr(addr))
 	}
-	preferred := hostutil.PreferDialable(addrs)
-	if preferred == nil {
+	dialable := hostutil.DialableAddrs(addrs)
+	if len(dialable) == 0 {
 		return fmt.Errorf("no listen addresses")
 	}
-	fmt.Printf("bootstrap %s\n", preferred.String())
+	joined := hostutil.JoinMultiaddrs(dialable)
+	fmt.Printf("bootstrap %s\n", joined)
 	if *addrFile != "" {
-		if err := os.WriteFile(*addrFile, []byte(preferred.String()+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(*addrFile, []byte(joined+"\n"), 0o644); err != nil {
 			return err
 		}
 	}

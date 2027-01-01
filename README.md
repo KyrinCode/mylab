@@ -22,7 +22,7 @@
 | 实验 | 路径 | 要验证的问题 | 状态 |
 |---|---|---|---|
 | stealth-fetch-service | `backend/browser/stealth-fetch-service/` | 如何把「用可信浏览器身份拿到页面」做成可自托管、可插拔的独立服务 | `wip` |
-| gossip-discovery | [network/p2p/gossip-discovery/](network/p2p/gossip-discovery/) | mDNS 与 DHT 发现 GossipSub 节点的耗时、依赖条件和组网后关闭 bootnode 的影响 | done |
+| gossip-discovery | [network/p2p/gossip-discovery/](network/p2p/gossip-discovery/) | mDNS 与 DHT 发现 GossipSub 节点的耗时、依赖条件、跨子网差异，以及组网后关闭 bootnode 的影响 | done |
 
 状态取值：`wip`（进行中）、`done`（已有结论）、`dropped`（已放弃）。
 

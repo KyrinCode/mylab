@@ -10,6 +10,7 @@ DHT_MODE="${DHT_MODE:-server}"
 OUT="${OUT:-$ROOT/out/dht}"
 
 mkdir -p "$ROOT/bin" "$OUT"
+rm -f "$OUT/bootnode.addr"
 go build -o "$ROOT/bin/node" ./cmd/node
 go build -o "$ROOT/bin/bootnode" ./cmd/bootnode
 go build -o "$ROOT/bin/analyze" ./cmd/analyze

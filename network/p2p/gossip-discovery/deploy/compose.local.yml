@@ -1,0 +1,55 @@
+name: gossip-discovery-local
+
+x-node: &node
+  image: gossip-discovery:local
+  volumes:
+    - ${RUN_DIR:-./out/current}:/data
+  networks:
+    - local
+
+services:
+  bootnode:
+    <<: *node
+    profiles: ["dht"]
+    command:
+      - bootnode
+      - --listen
+      - /ip4/0.0.0.0/tcp/4001
+      - --key-file
+      - /data/bootnode.key
+      - --addr-file
+      - /data/bootnode.addr
+
+  node-1:
+    <<: *node
+    command: ["node", "--name", "node-1", "--events", "/data/node-1.jsonl", "--addr-file", "/data/node-1.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--rendezvous", "${RENDEZVOUS_1:-mylab/gossip-discovery/v1}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
+    environment:
+      WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
+
+  node-2:
+    <<: *node
+    command: ["node", "--name", "node-2", "--events", "/data/node-2.jsonl", "--addr-file", "/data/node-2.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--rendezvous", "${RENDEZVOUS_2:-mylab/gossip-discovery/v1}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
+    environment:
+      WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
+
+  node-3:
+    <<: *node
+    command: ["node", "--name", "node-3", "--events", "/data/node-3.jsonl", "--addr-file", "/data/node-3.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--rendezvous", "${RENDEZVOUS_3:-mylab/gossip-discovery/v1}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
+    environment:
+      WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
+
+  node-4:
+    <<: *node
+    command: ["node", "--name", "node-4", "--events", "/data/node-4.jsonl", "--addr-file", "/data/node-4.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--rendezvous", "${RENDEZVOUS_4:-mylab/gossip-discovery/v1}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
+    environment:
+      WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
+
+  node-5:
+    <<: *node
+    command: ["node", "--name", "node-5", "--events", "/data/node-5.jsonl", "--addr-file", "/data/node-5.addr", "--listen", "/ip4/0.0.0.0/tcp/0", "--discovery", "${DISCOVERY:-dht}", "--dht-mode", "${DHT_MODE:-server}", "--rendezvous", "${RENDEZVOUS_5:-mylab/gossip-discovery/v1}", "--publish-delay", "${PUBLISH_DELAY:-8s}", "--publish-interval", "${PUBLISH_INTERVAL:-200ms}", "--count", "${PUBLISH_COUNT:-8}", "--duration", "${DURATION:-18s}"]
+    environment:
+      WAIT_BOOTSTRAP_FILE: ${WAIT_BOOTSTRAP_FILE:-}
+
+networks:
+  local:
+    driver: bridge

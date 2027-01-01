@@ -100,15 +100,9 @@ func NewDHT(cfg DHTConfig) (*DHT, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	kdht, err := dht.New(cfg.Host,
-		dht.Mode(cfg.Mode),
-		dht.ProtocolPrefix(ProtocolPrefix),
-		dht.BootstrapPeers(cfg.Bootstrap...),
-		// Keep loopback and private addresses so a localhost cluster can form.
-		dht.AddressFilter(func(addrs []ma.Multiaddr) []ma.Multiaddr { return addrs }),
-	)
+	kdht, err := NewKademlia(cfg.Host, cfg.Mode, cfg.Bootstrap)
 	if err != nil {
-		return nil, fmt.Errorf("create dht: %w", err)
+		return nil, err
 	}
 	return &DHT{
 		host:        cfg.Host,
@@ -353,13 +347,27 @@ func (d *DHT) Close() error {
 	return nil
 }
 
-// StartServer starts a DHT in server mode without advertising a rendezvous.
-func StartServer(ctx context.Context, h host.Host, mode dht.ModeOpt) (*dht.IpfsDHT, error) {
-	kdht, err := dht.New(h,
+// NewKademlia constructs the experiment DHT with a private protocol prefix
+// and with loopback / private addresses kept for local clusters.
+func NewKademlia(h host.Host, mode dht.ModeOpt, bootstrap []peer.AddrInfo) (*dht.IpfsDHT, error) {
+	opts := []dht.Option{
 		dht.Mode(mode),
 		dht.ProtocolPrefix(ProtocolPrefix),
 		dht.AddressFilter(func(addrs []ma.Multiaddr) []ma.Multiaddr { return addrs }),
-	)
+	}
+	if len(bootstrap) > 0 {
+		opts = append(opts, dht.BootstrapPeers(bootstrap...))
+	}
+	kdht, err := dht.New(h, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create dht: %w", err)
+	}
+	return kdht, nil
+}
+
+// StartServer starts a DHT without advertising a rendezvous.
+func StartServer(ctx context.Context, h host.Host, mode dht.ModeOpt) (*dht.IpfsDHT, error) {
+	kdht, err := NewKademlia(h, mode, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,10 @@ type Options struct {
 	PrivKey crypto.PrivKey
 }
 
+func advertiseDialable(addrs []ma.Multiaddr) []ma.Multiaddr {
+	return DialableAddrs(addrs)
+}
+
 // New constructs a libp2p host that speaks TCP only.
 func New(opts Options) (host.Host, error) {
 	listen := opts.Listen
@@ -34,6 +38,7 @@ func New(opts Options) (host.Host, error) {
 		libp2p.ListenAddrStrings(listen),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
+		libp2p.AddrsFactory(advertiseDialable),
 	}
 	if opts.PrivKey != nil {
 		cfg = append(cfg, libp2p.Identity(opts.PrivKey))
@@ -90,6 +95,30 @@ func PreferDialable(addrs []ma.Multiaddr) ma.Multiaddr {
 		return a
 	}
 	return loop
+}
+
+// DialableAddrs returns non-loopback listen addresses, or all addresses if
+// the host only has loopback addresses.
+func DialableAddrs(addrs []ma.Multiaddr) []ma.Multiaddr {
+	var out []ma.Multiaddr
+	for _, a := range addrs {
+		if !IsLoopback(a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 {
+		return addrs
+	}
+	return out
+}
+
+// JoinMultiaddrs formats multiaddrs as a comma-separated bootstrap list.
+func JoinMultiaddrs(addrs []ma.Multiaddr) string {
+	parts := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		parts = append(parts, a.String())
+	}
+	return strings.Join(parts, ",")
 }
 
 // ParseBootstrap splits a comma-separated list of p2p multiaddrs.

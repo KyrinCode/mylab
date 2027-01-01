@@ -4,6 +4,8 @@
 
 # Experiment run artifacts
 /out/
+/deploy/out/
 *.jsonl
 *.log
 bootnode.key
+deploy/*.tar

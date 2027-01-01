@@ -7,9 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
-	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/metrics"
+	"github.com/KyrinCode/mylab/network/p2p/gossip-discovery/internal/analysis"
 )
 
 func main() {
@@ -34,11 +33,11 @@ func run() error {
 	if *dir == "" {
 		return fmt.Errorf("provide --dir or --runs")
 	}
-	traces, err := metrics.LoadDir(*dir)
+	traces, err := analysis.LoadDir(*dir)
 	if err != nil {
 		return err
 	}
-	result := metrics.AnalyzeRun(traces)
+	result := analysis.AnalyzeRun(traces)
 	if *jsonOut {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -62,89 +61,68 @@ func analyzeRuns(root string, jsonOnly bool) error {
 		}
 	}
 	sort.Strings(names)
-	var runs []metrics.RunMetrics
+	var runs []analysis.RunMetrics
 	for _, name := range names {
-		traces, err := metrics.LoadDir(filepath.Join(root, name))
+		traces, err := analysis.LoadDir(filepath.Join(root, name))
 		if err != nil {
 			return err
 		}
 		if len(traces) == 0 {
 			continue
 		}
-		runs = append(runs, metrics.AnalyzeRun(traces))
+		runs = append(runs, analysis.AnalyzeRun(traces))
 	}
-	agg := metrics.AggregateRuns(runs)
+	agg := analysis.AggregateRuns(runs)
 	payload := map[string]any{"aggregate": agg, "runs": runs}
-	if jsonOnly {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(payload)
-	}
-	fmt.Printf("runs: %d\n", agg.Runs)
-	fmt.Printf("time_to_first_peer_ms: %s\n", fmtPtr(agg.TimeToFirstPeerMs))
-	fmt.Printf("time_to_full_connectivity_ms: %s\n", fmtPtr(agg.TimeToFullConnectMs))
-	fmt.Printf("time_to_mesh_ready_ms: %s\n", fmtPtr(agg.TimeToMeshReadyMs))
-	fmt.Printf("time_from_first_connection_to_mesh_ms: %s\n", fmtPtr(agg.TimeFromFirstConnToMeshMs))
-	fmt.Printf("time_to_first_rendezvous_peer_ms: %s\n", fmtPtr(agg.TimeToFirstRendezvousMs))
-	fmt.Printf("time_to_first_mdns_peer_ms: %s\n", fmtPtr(agg.TimeToFirstMDNSMs))
-	fmt.Printf("delivery_rate: %s\n", fmtPtr(agg.DeliveryRate))
-	fmt.Printf("latency_p50_ms: %s\n", fmtPtr(agg.LatencyP50Ms))
-	fmt.Printf("latency_p95_ms: %s\n", fmtPtr(agg.LatencyP95Ms))
-	fmt.Printf("median_peer_count: %s\n", fmtPtr(agg.MedianPeerCount))
-	fmt.Printf("median_rendezvous_peer_count: %s\n", fmtPtr(agg.MedianRendezvousPeerCount))
-	fmt.Printf("median_mdns_peer_count: %s\n", fmtPtr(agg.MedianMDNSPeerCount))
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
+	if jsonOnly {
+		return enc.Encode(payload)
+	}
+	printAgg(agg)
 	return enc.Encode(payload)
 }
 
-func printRun(m metrics.RunMetrics) {
+func printRun(m analysis.RunMetrics) {
 	fmt.Printf("nodes: %d\n", m.Nodes)
-	fmt.Printf("time_to_first_peer_ms: %s\n", fmtPtr(m.TimeToFirstPeerMs))
-	fmt.Printf("time_to_full_connectivity_ms: %s\n", fmtPtr(m.TimeToFullConnectMs))
+	fmt.Printf("launch_stagger_ms: %.2f\n", m.LaunchStaggerMs)
+	fmt.Printf("time_to_first_mdns_discovery_ms: %s\n", fmtPtr(m.TimeToFirstMDNSDiscoveryMs))
+	fmt.Printf("time_to_first_rendezvous_discovery_ms: %s\n", fmtPtr(m.TimeToFirstRendezvousDiscoveryMs))
+	fmt.Printf("time_to_first_connection_ms: %s\n", fmtPtr(m.TimeToFirstConnectionMs))
+	fmt.Printf("time_to_full_connectivity_ms: %s\n", fmtPtr(m.TimeToFullConnectivityMs))
 	fmt.Printf("time_to_mesh_ready_ms: %s\n", fmtPtr(m.TimeToMeshReadyMs))
-	fmt.Printf("time_from_first_connection_to_mesh_ms: %s\n", fmtPtr(m.TimeFromFirstConnToMeshMs))
-	fmt.Printf("time_to_first_rendezvous_peer_ms: %s\n", fmtPtr(m.TimeToFirstRendezvousMs))
-	fmt.Printf("time_to_first_mdns_peer_ms: %s\n", fmtPtr(m.TimeToFirstMDNSMs))
+	fmt.Printf("time_from_first_connection_to_mesh_ready_ms: %s\n", fmtPtr(m.TimeFromFirstConnectionToMeshMs))
 	fmt.Printf("delivery_rate: %.3f (%d/%d)\n", m.DeliveryRate, m.Received, m.ExpectedDeliveries)
 	fmt.Printf("latency_p50_ms: %s\n", fmtPtr(m.LatencyP50Ms))
 	fmt.Printf("latency_p95_ms: %s\n", fmtPtr(m.LatencyP95Ms))
-	keys := make([]string, 0, len(m.PeerCount))
-	for k := range m.PeerCount {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Printf("peers[%s]: %d discovered=%d rendezvous=%d mdns=%d\n",
-			k, m.PeerCount[k], m.DiscoveredPeers[k], m.RendezvousPeers[k], m.MDNSPeers[k])
-	}
-	printCountMap("discovered", m.DiscoveredBySource)
-	printCountMap("connected", m.ConnectedBySource)
-	if len(m.DHTRoutingTable) > 0 {
-		nodes := make([]string, 0, len(m.DHTRoutingTable))
-		for n := range m.DHTRoutingTable {
-			nodes = append(nodes, n)
-		}
-		sort.Strings(nodes)
-		for _, n := range nodes {
-			fmt.Printf("dht_rt[%s]: %d server=%v\n", n, m.DHTRoutingTable[n], m.DHTServerMode[n])
-		}
-	}
-	fmt.Println(strings.Repeat("-", 24))
+	fmt.Printf("latency_p99_ms: %s\n", fmtPtr(m.LatencyP99Ms))
 }
 
-func printCountMap(prefix string, counts map[string]int) {
-	if len(counts) == 0 {
+func printAgg(agg analysis.Aggregate) {
+	fmt.Printf("runs: %d\n", agg.Runs)
+	printSummary("launch_stagger_ms", agg.LaunchStaggerMs)
+	printSummary("time_to_first_mdns_discovery_ms", agg.TimeToFirstMDNSDiscoveryMs)
+	printSummary("time_to_first_rendezvous_discovery_ms", agg.TimeToFirstRendezvousDiscoveryMs)
+	printSummary("time_to_first_connection_ms", agg.TimeToFirstConnectionMs)
+	printSummary("time_to_full_connectivity_ms", agg.TimeToFullConnectivityMs)
+	printSummary("time_to_mesh_ready_ms", agg.TimeToMeshReadyMs)
+	printSummary("time_from_first_connection_to_mesh_ready_ms", agg.TimeFromFirstConnectionToMeshMs)
+	printSummary("delivery_rate", agg.DeliveryRate)
+	printSummary("latency_p50_ms", agg.LatencyP50Ms)
+	printSummary("latency_p95_ms", agg.LatencyP95Ms)
+	printSummary("latency_p99_ms", agg.LatencyP99Ms)
+	printSummary("peer_count", agg.PeerCount)
+	printSummary("rendezvous_peer_count", agg.RendezvousPeerCount)
+	printSummary("mdns_peer_count", agg.MDNSPeerCount)
+	printSummary("cross_subnet_delivery_rate", agg.CrossSubnetDelivery)
+}
+
+func printSummary(name string, s *analysis.Summary) {
+	if s == nil {
+		fmt.Printf("%s: n/a\n", name)
 		return
 	}
-	keys := make([]string, 0, len(counts))
-	for k := range counts {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Printf("%s[%s]: %d\n", prefix, k, counts[k])
-	}
+	fmt.Printf("%s: median=%.2f p90=%.2f min=%.2f max=%.2f n=%d\n", name, s.Median, s.P90, s.Min, s.Max, s.N)
 }
 
 func fmtPtr(v *float64) string {
