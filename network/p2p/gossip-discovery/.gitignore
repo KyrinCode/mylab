@@ -1,0 +1,9 @@
+# Build output
+/bin/
+/dist/
+
+# Experiment run artifacts
+/out/
+*.jsonl
+*.log
+bootnode.key
