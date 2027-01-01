@@ -1,0 +1,21 @@
+# 实验内构建与运行产物
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# 运行时数据：profile 含登录态，禁止入库
+data/
+profiles/
+traces/
+*.png
+!docs/**
+
+# 本地秘密
+.env
+.env.*
+!.env.example
+config.local.yaml

@@ -1,0 +1,46 @@
+server:
+  host: 127.0.0.1
+  port: 8080
+  public_base_url: http://127.0.0.1:8080
+
+runtime:
+  mode: linux_xvfb
+  display: ":99"
+  worker_count: 1
+  data_dir: ./data
+
+browser:
+  driver: patchright
+  channel: chrome
+  executable_path: null
+  headed: true
+  no_viewport: true
+  chrome_args_policy: patchright_default_only
+
+sessions:
+  auto_relogin: true
+  health_check_on_fetch: true
+  profile_root: ./data/profiles
+
+queue:
+  backend: memory
+  max_retries: 1
+  default_timeout_s: 60
+
+human_input:
+  broker: terminal
+  default_timeout_s: 180
+  novnc_enabled: false
+  novnc_url: null
+
+credentials:
+  backend: env
+
+rate_limit:
+  default_per_minute: 6
+  per_site: {}
+
+observability:
+  log_level: info
+  screenshot_on_failure: true
+  trace_dir: ./data/traces
