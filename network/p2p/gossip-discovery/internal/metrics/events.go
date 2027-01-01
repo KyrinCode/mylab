@@ -13,10 +13,12 @@ const (
 	EventStop            = "stop"
 )
 
-// Discovery sources recorded on peer_discovered events.
+// Connection sources recorded on peer_discovered and peer_connected events.
 const (
-	SourceMDNS = "mdns"
-	SourceDHT  = "dht"
+	SourceMDNS       = "mdns"
+	SourceRendezvous = "rendezvous"
+	SourceDHTRouting = "dht-routing"
+	SourceBootstrap  = "bootstrap"
 )
 
 // Event is one timestamped JSONL record.

@@ -65,10 +65,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	bootIDs := make(map[peer.ID]struct{}, len(bootInfos))
+	bootIDs := make([]peer.ID, 0, len(bootInfos))
 	for _, info := range bootInfos {
-		bootIDs[info.ID] = struct{}{}
+		bootIDs = append(bootIDs, info.ID)
 	}
+	prov := discovery.NewProvenance(bootIDs)
 
 	listenAddrs := hostutil.ListenMultiaddrs(h)
 	addrStrings := make([]string, 0, len(listenAddrs))
@@ -93,7 +94,7 @@ func run() error {
 		}
 	}
 
-	h.Network().Notify(&connectNotifee{writer: writer, bootIDs: bootIDs})
+	h.Network().Notify(&connectNotifee{writer: writer, prov: prov})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -129,8 +130,9 @@ func run() error {
 	}
 	defer gs.Close()
 
-	connect := connector{h: h, log: log}
+	connect := connector{h: h, log: log, prov: prov}
 	handler := func(info peer.AddrInfo, source string) {
+		prov.NoteDiscovery(info.ID, source)
 		writer.Emit(metrics.EventPeerDiscovered, map[string]any{
 			"remote_peer": info.ID.String(),
 			"source":      source,
@@ -241,28 +243,33 @@ publishLoop:
 }
 
 type connectNotifee struct {
-	writer  *metrics.Writer
-	bootIDs map[peer.ID]struct{}
+	writer *metrics.Writer
+	prov   *discovery.Provenance
 }
 
 func (n *connectNotifee) Listen(network.Network, ma.Multiaddr)      {}
 func (n *connectNotifee) ListenClose(network.Network, ma.Multiaddr) {}
 func (n *connectNotifee) Connected(_ network.Network, c network.Conn) {
 	remote := c.RemotePeer()
-	_, boot := n.bootIDs[remote]
+	inbound := c.Stat().Direction == network.DirInbound
+	source, direction := n.prov.Attribute(remote, inbound)
 	n.writer.Emit(metrics.EventPeerConnected, map[string]any{
 		"remote_peer": remote.String(),
-		"bootstrap":   boot,
+		"source":      source,
+		"direction":   direction,
+		"inbound":     inbound,
+		"bootstrap":   source == discovery.SourceBootstrap,
 		"addr":        c.RemoteMultiaddr().String(),
 	})
 }
 func (n *connectNotifee) Disconnected(network.Network, network.Conn) {}
 
 type connector struct {
-	h   host.Host
-	log *slog.Logger
-	mu  sync.Mutex
-	inf map[peer.ID]struct{}
+	h    host.Host
+	log  *slog.Logger
+	prov *discovery.Provenance
+	mu   sync.Mutex
+	inf  map[peer.ID]struct{}
 }
 
 func (c *connector) Connect(ctx context.Context, info peer.AddrInfo) {

@@ -10,14 +10,16 @@ func TestAnalyzeRunDeliveryAndLatency(t *testing.T) {
 	dir := t.TempDir()
 	writeJSONL(t, filepath.Join(dir, "a.jsonl"), []string{
 		`{"ts_unix_nano":1000000000,"node":"a","peer_id":"peer-a","type":"start"}`,
-		`{"ts_unix_nano":1500000000,"node":"a","peer_id":"peer-a","type":"peer_connected","fields":{"remote_peer":"peer-b","bootstrap":false}}`,
+		`{"ts_unix_nano":1400000000,"node":"a","peer_id":"peer-a","type":"peer_discovered","fields":{"remote_peer":"peer-b","source":"rendezvous"}}`,
+		`{"ts_unix_nano":1500000000,"node":"a","peer_id":"peer-a","type":"peer_connected","fields":{"remote_peer":"peer-b","source":"rendezvous","bootstrap":false}}`,
 		`{"ts_unix_nano":1800000000,"node":"a","peer_id":"peer-a","type":"mesh_peer","fields":{"remote_peer":"peer-b"}}`,
 		`{"ts_unix_nano":2000000000,"node":"a","peer_id":"peer-a","type":"message_published","fields":{"sender_id":"peer-a","seq":1}}`,
 		`{"ts_unix_nano":2100000000,"node":"a","peer_id":"peer-a","type":"message_received","fields":{"sender_id":"peer-b","seq":1,"latency_ms":10}}`,
 	})
 	writeJSONL(t, filepath.Join(dir, "b.jsonl"), []string{
 		`{"ts_unix_nano":1000000000,"node":"b","peer_id":"peer-b","type":"start"}`,
-		`{"ts_unix_nano":1600000000,"node":"b","peer_id":"peer-b","type":"peer_connected","fields":{"remote_peer":"peer-a","bootstrap":false}}`,
+		`{"ts_unix_nano":1450000000,"node":"b","peer_id":"peer-b","type":"peer_discovered","fields":{"remote_peer":"peer-a","source":"rendezvous"}}`,
+		`{"ts_unix_nano":1600000000,"node":"b","peer_id":"peer-b","type":"peer_connected","fields":{"remote_peer":"peer-a","source":"dht-routing","bootstrap":false}}`,
 		`{"ts_unix_nano":1900000000,"node":"b","peer_id":"peer-b","type":"mesh_peer","fields":{"remote_peer":"peer-a"}}`,
 		`{"ts_unix_nano":2000000000,"node":"b","peer_id":"peer-b","type":"message_published","fields":{"sender_id":"peer-b","seq":1}}`,
 		`{"ts_unix_nano":2120000000,"node":"b","peer_id":"peer-b","type":"message_received","fields":{"sender_id":"peer-a","seq":1,"latency_ms":12}}`,
@@ -51,6 +53,18 @@ func TestAnalyzeRunDeliveryAndLatency(t *testing.T) {
 	}
 	if got.LatencyP95Ms == nil || *got.LatencyP95Ms != 12 {
 		t.Fatalf("p95=%v", got.LatencyP95Ms)
+	}
+	if got.TimeToFirstRendezvousMs == nil || *got.TimeToFirstRendezvousMs != 400 {
+		t.Fatalf("first rendezvous=%v", got.TimeToFirstRendezvousMs)
+	}
+	if got.RendezvousPeers["a"] != 1 || got.RendezvousPeers["b"] != 1 {
+		t.Fatalf("rendezvous peers=%v", got.RendezvousPeers)
+	}
+	if got.ConnectedBySource["rendezvous"] != 1 || got.ConnectedBySource["dht-routing"] != 1 {
+		t.Fatalf("connected by source=%v", got.ConnectedBySource)
+	}
+	if got.TimeFromFirstConnToMeshMs == nil || *got.TimeFromFirstConnToMeshMs != 300 {
+		t.Fatalf("mesh after conn=%v", got.TimeFromFirstConnToMeshMs)
 	}
 }
 

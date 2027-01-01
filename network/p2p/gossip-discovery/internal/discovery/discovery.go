@@ -10,7 +10,9 @@ const (
 	DefaultMDNSTag    = "mylab-gossip-discovery"
 	DefaultRendezvous = "mylab/gossip-discovery/v1"
 	SourceMDNS        = "mdns"
-	SourceDHT         = "dht"
+	SourceRendezvous  = "rendezvous"
+	SourceDHTRouting  = "dht-routing"
+	SourceBootstrap   = "bootstrap"
 )
 
 // Handler is invoked when a discovery mechanism finds a peer.

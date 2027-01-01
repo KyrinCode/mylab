@@ -293,7 +293,7 @@ func (d *DHT) findOnce(ctx context.Context, seen map[peer.ID]struct{}) bool {
 			foundNew = true
 		}
 		if d.handler != nil {
-			d.handler(info, SourceDHT)
+			d.handler(info, SourceRendezvous)
 		}
 	}
 	return foundNew
