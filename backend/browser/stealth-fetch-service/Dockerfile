@@ -36,7 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 若改用非默认路径，在配置里设置 browser.executable_path。
 
 WORKDIR /app
-COPY pyproject.toml README.md DESIGN.md ./
+COPY pyproject.toml README.md ./
+COPY docs ./docs
 COPY src ./src
 COPY sites ./sites
 COPY config.example.yaml ./

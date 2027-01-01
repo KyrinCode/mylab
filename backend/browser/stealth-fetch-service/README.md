@@ -2,7 +2,7 @@
 
 自托管的精简抓取框架：主应用声明要哪一页，服务用可信浏览器身份返回原始结果。本阶段交付设计和可导入骨架。
 
-完整方案见 [DESIGN.md](DESIGN.md)。评审原文与处理结果见 [REVIEW.md](REVIEW.md)。
+完整方案见 [docs/design.md](docs/design.md)。评审过程稿见 [docs/review.md](docs/review.md)，合并前会删掉。
 
 ## 问题
 
