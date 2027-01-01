@@ -53,6 +53,14 @@ type connRec struct {
 	ts        int64
 }
 
+func ConnectedWithoutPublishes(m RunMetrics) bool {
+	total := 0
+	for _, n := range m.PeerCount {
+		total += n
+	}
+	return total > 0 && m.Published == 0
+}
+
 func AnalyzeRun(traces []NodeTrace) (RunMetrics, error) {
 	m := RunMetrics{
 		Nodes: len(traces), PeerCount: map[string]int{}, MDNSPeers: map[string]int{},

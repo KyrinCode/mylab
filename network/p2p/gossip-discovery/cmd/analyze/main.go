@@ -46,6 +46,9 @@ func run() error {
 	if *requirePeers && peerTotal(result) == 0 {
 		return fmt.Errorf("peer count is 0")
 	}
+	if analysis.ConnectedWithoutPublishes(result) {
+		return fmt.Errorf("peers connected but published count is 0")
+	}
 	joiners, err := analysis.AnalyzeJoiners(*dir)
 	if err != nil {
 		return err
@@ -119,6 +122,9 @@ func analyzeRuns(root, expect string, requirePeers, jsonOnly bool) error {
 		}
 		if requirePeers && peerTotal(result) == 0 {
 			return fmt.Errorf("%s: peer count is 0", name)
+		}
+		if analysis.ConnectedWithoutPublishes(result) {
+			return fmt.Errorf("%s: peers connected but published count is 0", name)
 		}
 		runs = append(runs, result)
 		js, err := analysis.AnalyzeJoiners(dir)

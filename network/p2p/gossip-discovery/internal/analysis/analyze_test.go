@@ -81,6 +81,18 @@ func TestBackfillUsesNearestOutboundWithinWindow(t *testing.T) {
 	}
 }
 
+func TestConnectedWithoutPublishes(t *testing.T) {
+	if !ConnectedWithoutPublishes(RunMetrics{PeerCount: map[string]int{"node-1": 4}, Published: 0}) {
+		t.Fatal("expected connected run with zero publishes to be flagged")
+	}
+	if ConnectedWithoutPublishes(RunMetrics{PeerCount: map[string]int{"node-1": 0}, Published: 0}) {
+		t.Fatal("zero peers and zero publishes is the no-connect case")
+	}
+	if ConnectedWithoutPublishes(RunMetrics{PeerCount: map[string]int{"node-1": 4}, Published: 4}) {
+		t.Fatal("published run should not be flagged")
+	}
+}
+
 func TestEmptyDirAndEmptyRunFail(t *testing.T) {
 	if _, err := LoadDir(t.TempDir()); err == nil {
 		t.Fatal("empty dir should fail")
