@@ -1,8 +1,8 @@
 # stealth-fetch-service
 
-自托管的精简抓取框架：主应用声明要哪一页，服务用可信浏览器身份返回原始结果。本阶段交付设计和可导入骨架。
+自托管的精简抓取框架：主应用声明要哪一页，服务用可信浏览器身份返回原始结果。
 
-完整方案见 [docs/design.md](docs/design.md)。评审过程稿见 [docs/review.md](docs/review.md)，合并前会删掉。
+需求见 [docs/requirements.md](docs/requirements.md)。设计见 [docs/design.md](docs/design.md)。
 
 ## 问题
 
@@ -12,7 +12,7 @@
 
 ## 方法
 
-单 worker 消费有界作业队列。会话写入 SQLite。插件按 `session_id → site_id` 绑定，域名只做归属校验。登录检查失败闭合。Cloudflare 点击后必须复检。人工输入通过 Job 的 `needs_input` 和独立 CLI 完成。
+单 worker 消费有界作业队列。会话写入 SQLite。插件按 `session_id → site_id` 绑定。登录检查失败闭合。Cloudflare 点击后必须复检。人工输入通过 Job 的 `needs_input` 和独立 CLI 完成。HTTP 层是 FastAPI + uvicorn。
 
 ## 结论
 
@@ -34,15 +34,7 @@
 | Scrapling 0.5.4 | 两个 managed challenge 均失败 |
 | Chrome CLI 调试端口 + CDP attach | 失败，即使驱动换成 Patchright |
 
-2/2 是 Linux headed + Xvfb。Docker 镜像仍需复测。
-
-## 如何加一个爬虫
-
-1. 复制 `sites/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`、`public_paths`。
-2. 实现 `passive_logged_in`（返回 `LoginState`）与 `login`；需要人时调用 `ctx.ask_human`。
-3. `POST /v1/sessions` 注册会话。
-4. 爬虫应用使用 `stealth_fetch.client.FetchClient`。若返回 `needs_input`，跑 `stealth-fetch-cli input`。
-5. 解析和存储留在爬虫应用内。
+2/2 是 Linux headed + Xvfb。Docker 镜像仍需复测。当前骨架默认使用 FakeDriver，还不能代替上述真浏览器结论。
 
 ## 环境
 
@@ -61,6 +53,80 @@ pytest
 export STEALTH_FETCH_TOKEN=dev-token
 uvicorn --factory stealth_fetch.api:create_app --host 127.0.0.1 --port 8080
 ```
+
+当前工厂默认装配 FakeDriver 和空插件表，适合把 HTTP 合同跑起来。真 Chrome 要等 `PatchrightDriver` 接上。
+
+## 配置
+
+复制 `config.example.yaml` 后按需修改。`load_config(path)` 会解析 YAML；不传路径时使用代码默认值。
+
+```yaml
+host: 127.0.0.1
+port: 8080
+sync_wait_s: 25
+data_dir: ./data
+profile_root: ./data/profiles
+state_path: ./data/state.sqlite
+proxy: null
+recycle_after_fetches: null
+cooldown_s: 1800
+human_input_timeout_s: 180
+fetch_timeout_s: 90
+job_ttl_s: 3600
+queue_size: 32
+max_body_bytes: 5000000
+headed: true
+channel: chrome
+executable_path: null
+credentials_path: null
+```
+
+`host` 必须是 `127.0.0.1`。`headed` 必须为 true。凭据文件若使用，权限必须是 `0600`。
+
+## 部署
+
+**local（默认）**：macOS 本机 Google Chrome，窗口可见。默认路径已有 Chrome 时用 `channel="chrome"`，不必 `patchright install chrome`。不要最小化窗口。不需要 VNC。
+
+**docker**：容器内 Chrome + Xvfb。需要看屏幕时，由 entrypoint 启动 x11vnc，只绑 `127.0.0.1:5900`，必须设密码。macOS 用屏幕共享：Finder `⌘K`，`vnc://localhost:5900`。远程看屏幕走 SSH 隧道或 Tailscale。Linux 版 Chrome stable 只有 x86_64，Apple Silicon 上的 Docker 需要 amd64 模拟，待实测。
+
+## 用法
+
+启动服务后，请求都带 `Authorization: Bearer $STEALTH_FETCH_TOKEN`。
+
+注册会话：
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/v1/sessions \
+  -H "Authorization: Bearer $STEALTH_FETCH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"s1","site_id":"sample"}'
+```
+
+CLI：
+
+- `stealth-fetch-cli login <session_id>`：锁住该 profile。当前骨架只完成加锁，真浏览器手工登录留给后续实现。服务占用同一把锁时要先停服务。
+- `stealth-fetch-cli input`：经 HTTP 轮询 `needs_input`，在终端提问并提交。
+- `stealth-fetch-cli selftest`：列出 scrapingcourse 与 nopecha 的 Cloudflare 演示页。当前骨架不真正打开这些页面。
+
+加一个站点插件：
+
+1. 复制 `sites/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`、`public_paths`。
+2. 实现 `passive_logged_in`（返回 `LoginState`）与 `login`。需要人时调用 `ctx.ask_human`。
+3. 把插件注册进服务。当前工厂还不会自动加载 `sites/`。
+
+爬虫应用：
+
+```python
+from stealth_fetch.client import FetchClient
+
+client = FetchClient()
+result = client.fetch("https://sample.test/home", "s1")
+if result.get("state") == "needs_input":
+    # 跑 stealth-fetch-cli input，或自己带 input_request_id 提交
+    ...
+```
+
+`FetchClient.wait()` 遇到 `needs_input` 会立即返回。解析和存储留在爬虫应用内。
 
 ## 状态
 
