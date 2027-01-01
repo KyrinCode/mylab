@@ -11,10 +11,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 可选：x11vnc + noVNC。默认关闭，避免把已登录浏览器暴露出去。
-# if [ "${NOVNC_ENABLED:-false}" = "true" ]; then
-#   x11vnc -display ":${DISPLAY_NUM}" -forever -shared -rfbport 5900 &
-#   websockify --web /usr/share/novnc 6080 localhost:5900 &
+# noVNC 默认关闭。需要人工介入时由服务按需拉起，结束后或超时后停掉。
+# 必须绑定 127.0.0.1，远程只走 SSH tunnel 或 Tailscale；必须设密码；默认 view-only。
+# if [ "${NOVNC_ON_DEMAND:-false}" = "true" ]; then
+#   x11vnc -display ":${DISPLAY_NUM}" -localhost -rfbauth /run/novnc.pass -viewonly -rfbport 5900 &
+#   websockify --web /usr/share/novnc 127.0.0.1:6080 localhost:5900 &
 # fi
 
 echo "stealth-fetch-service skeleton: Chrome+Xvfb image sketch only" >&2

@@ -69,3 +69,8 @@ class PatchrightDriver:
 
     async def current_url(self, handle: BrowserHandle) -> str:
         raise FetchError(ErrorCode.DRIVER_FAILED, "PatchrightDriver is a stub in this design PR")
+
+    async def is_alive(self, handle: BrowserHandle) -> bool:
+        # TODO: 检查 context / browser 进程是否还在。
+        _ = handle
+        return False

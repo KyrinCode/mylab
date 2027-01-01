@@ -260,7 +260,9 @@ class Session:
     last_health_at: datetime | None = None
     last_ok_at: datetime | None = None
     last_active_check_at: datetime | None = None
+    last_used_at: datetime | None = None
     cooldown_until: datetime | None = None
+    fetch_count: int = 0
     cf_clearance_present: bool = False
 
     @property

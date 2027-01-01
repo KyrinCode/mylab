@@ -13,8 +13,8 @@
 1. 把「拿到一份可信身份下的页面」做成独立服务。主应用只声明要什么 URL、用哪个会话、要 HTML / 截图中的哪些原始结果。
 2. 默认用 Patchright + 真实 Google Chrome（headed、persistent context、`no_viewport=True`、不改 UA / 启动参数）作为浏览器驱动；驱动可替换。
 3. 会话把「一个账号 ↔ 一份持久化 profile ↔ 一条固定出口」绑在一起。家宽默认直连；只有配置了代理池时才给会话绑固定代理。复用 `cf_clearance` 等站点 Cookie，但 Cookie 默认不出服务边界。
-4. 站点差异（登录、被动/主动登录检查、可选抓取钩子）放到插件；插件声明需要人工输入，自己不做 I/O。
-5. 人工输入走 Broker 抽象：本地终端、Webhook / Telegram / Web 表单，以及未知情况回退到 noVNC。内部一律是 Job。
+4. 站点差异（登录、被动/主动登录检查、可选抓取钩子）放到插件；插件按域名路由，声明允许域名列表，自己不做 I/O。
+5. 人工输入走 Broker 抽象：本地终端、Webhook / Telegram / Web 表单，以及未知情况回退到按需 noVNC。内部一律是 Job。
 6. 凭据放在 fetch service 之外；请求里不出现明文密码。
 7. 先做单 worker 串行，接口和锁模型按以后 N worker 设计。
 8. 主应用可以用任意语言，通过 HTTP 调用。运行模式可在 `local`（macOS 本机 Chrome，窗口可见）和 `docker`（容器内 Chrome + Xvfb）之间切换。
@@ -28,6 +28,7 @@
 - 不承诺对所有 Cloudflare 配置、所有出口 IP、所有挑战类型都稳定通过。
 - 不在 fetch 请求里接受调用方自定义 User-Agent、浏览器启动参数或 Cookie 回传。
 - 默认不把窗口移到屏幕外。macOS `--window-position` 仍未验证。
+- P1 不做插件沙箱。个人自用场景下，进程内插件加作用域限制即可。
 
 ### 1.3 设计原则如何落地
 
@@ -120,6 +121,7 @@ flowchart TB
   SM[Session Manager]
   LK[Per-session Lock]
   CD[Cooldown]
+  WP[Warm Browser Pool]
   PS[Profile Store]
   DR[BrowserDriver]
   CH[ChallengeHandler 链]
@@ -135,8 +137,9 @@ flowchart TB
   O --> SM
   SM --> LK
   SM --> CD
+  SM --> WP
   SM --> PS
-  SM --> DR
+  WP --> DR
   O --> CH
   O --> PG
   PG --> BR
@@ -164,11 +167,11 @@ flowchart LR
 |---|---|---|
 | HTTP Job API | 校验请求、创建 Job、同步等待或 202 轮询、按两层错误模型返回 | 开浏览器、点挑战 |
 | Job Queue + Worker | 串行取出 Job、超时、把 `needs_input` 暴露给查询接口 | 业务优先级策略 |
-| Fetch Orchestrator | 限流 → 锁会话 → 导航 → 挑战 → 被动登录检查 → 必要时登录 → 收集返回物 | 站点 DOM 细节、人工通道细节 |
-| Session Manager | profile / 出口绑定、锁、冷却、被动/主动登录检查调度、登录后立刻落盘 | 解析页面 |
-| Browser Driver | 按运行模式启动 headed Chrome，导航，取 HTML / 截图 / 内部 Cookie / frame 几何 | 判断「这是不是 Cloudflare」 |
+| Fetch Orchestrator | 限流 → 锁会话 → 取保温浏览器 → 校验域名 → 导航 → 挑战 → 被动登录检查 → 必要时登录 → 收集返回物 | 站点 DOM 细节、人工通道细节 |
+| Session Manager | profile / 出口绑定、锁、冷却、保温池、被动/主动登录检查调度、登录后立刻落盘 | 解析页面 |
+| Browser Driver | 按运行模式启动 headed Chrome，导航，取 HTML / 截图 / 内部 Cookie / frame 几何，报告进程是否还活着 | 判断「这是不是 Cloudflare」 |
 | Challenge Handler | 区分软失败与硬拦截，软失败可重试，硬拦截不重试 | 登录、读 vault |
-| Site Plugin | 登录流、被动标记、主动检查页、可选 fetch 钩子 | 自己发 Telegram、自己读密码文件 |
+| Site Plugin | 声明 `allowed_domains`、登录流、被动标记、主动检查页、可选 fetch 钩子 | 自己发 Telegram、自己读密码文件、访问其他插件的凭据或 profile |
 | Human Input Broker | 把 `HumanInputRequest` 送到人，取回一次性输入 | 理解站点业务 |
 | Credential Store | 按 `credential_ref` 取出登录材料 | 出现在 FetchRequest 里 |
 | Observability | 结构化日志、失败截图、trace | 记录 OTP、密码、Cookie 值 |
@@ -200,9 +203,12 @@ backend/browser/stealth-fetch-service/
     driver/patchright_driver.py
     challenge/cloudflare.py
     session/manager.py
+    session/browser_pool.py
     queue/memory.py
     plugin/registry.py
+    plugin/scope.py
     plugin/context.py
+    novnc.py
     broker/terminal.py
     broker/fake.py
     credentials/memory.py
@@ -232,9 +238,17 @@ class BrowserDriver(Protocol):
     async def frames(self, handle: BrowserHandle) -> list[FrameInfo]: ...
     async def click_humanized(self, handle: BrowserHandle, point: Point, *, profile: ClickProfile) -> None: ...
     async def current_url(self, handle: BrowserHandle) -> str: ...
+    async def is_alive(self, handle: BrowserHandle) -> bool: ...
 ```
 
 `LaunchSpec` 携带：`user_data_dir`、可选 `proxy`、`headed=True`、`channel="chrome"` 或 `executable_path`、`no_viewport=True`、`run_mode`。`cookies()` 只给服务内部做健康观察和调试开关，不进入默认 FetchResult。
+
+浏览器在两次 fetch 之间保持常驻。`BrowserPool` 按 `session_id` 复用 persistent context：
+
+- 空闲超过 `browser.idle_timeout_s`（默认 600 秒，约 10 分钟）后关闭；
+- 同一 context 完成 `browser.recycle_after_fetches` 次（默认 300）后回收再拉起；
+- `is_alive` 为假时自动 relaunch；
+- 取用和归还仍受每会话锁保护。
 
 `local` 模式驱动本机已安装的 Google Chrome，窗口可见。`docker` 模式在容器内对 Xvfb 启动 headed Chrome。两种模式都不默认追加 `--window-position`。
 
@@ -265,9 +279,11 @@ class ChallengeHandler(Protocol):
 ```python
 class SitePlugin(Protocol):
     site_id: str
-    origins: tuple[str, ...]
+    allowed_domains: tuple[str, ...]
+    credential_prefixes: tuple[str, ...]
 
     def matches(self, url: str) -> bool: ...
+    def allows_navigation(self, url: str) -> bool: ...
 
     def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
         """零额外流量。根据登录跳转 URL、登录表单和插件声明的选择器/标记判断。"""
@@ -288,6 +304,14 @@ class SitePlugin(Protocol):
 - 或 `FetchRequest.sensitive=true`。
 
 首次成功前不做主动检查，避免每次冷启动都多打一枪。
+
+插件按域名路由。注册表把 host pattern 映射到插件。每个插件声明 `allowed_domains`，而不是只写一个 host，以便覆盖 SSO / 登录跳转（例如业务域之外的 `accounts.google.com`）。作用域规则：
+
+- 请求 URL 的 host 必须落在该会话插件的 `allowed_domains` 内，否则服务层 400 `DOMAIN_NOT_ALLOWED`；
+- 导航结束后的最终 URL 若离开允许列表，目标层 `DOMAIN_ESCAPE`；
+- `challenges.cloudflare.com` 作为挑战基础设施由服务放行，不要求每个插件自己声明；
+- 插件只能读取自己的 `credential_prefixes` 下的引用，也只能使用绑到自己 `site_id` 的会话和 profile；
+- P1 使用进程内插件 + 上述作用域检查，不做子进程沙箱。
 
 ### 5.4 PluginContext
 
@@ -421,7 +445,8 @@ stateDiagram-v2
 | `proxy` | 可选。默认 `null`，表示本机当前出口 |
 | `credential_ref` / `totp_ref` / `imap_ref` | 凭据引用 |
 | `state` | 见第 9 节 |
-| `last_ok_at` / `last_active_check_at` / `last_health_at` | |
+| `last_ok_at` / `last_active_check_at` / `last_health_at` / `last_used_at` | |
+| `fetch_count` | 当前保温 context 已完成的 fetch 次数 |
 | `cooldown_until` | 硬拦截后的冷却截止时间 |
 | `cf_clearance_present` | 只记录有无，不把值写入日志 |
 
@@ -439,7 +464,7 @@ stateDiagram-v2
 
 | HTTP | 代码 | 含义 |
 |---|---|---|
-| 400 | `INVALID_REQUEST` / `SESSION_NOT_FOUND` | 坏请求 |
+| 400 | `INVALID_REQUEST` / `SESSION_NOT_FOUND` / `DOMAIN_NOT_ALLOWED` | 坏请求或 URL 不在插件允许域 |
 | 409 | `SESSION_LOCKED` / `SESSION_COOLDOWN` | 会话忙、等人工、或冷却中 |
 | 503 | `OVERLOADED` / `RATE_LIMITED` / `CREDENTIAL_UNAVAILABLE` | 过载、限流、vault 不可用 |
 | 500 | `INTERNAL` | 内部错误 |
@@ -454,6 +479,7 @@ stateDiagram-v2
 | `LOGIN_FAILED` | 否 | |
 | `TIMEOUT` | 是 | |
 | `NAVIGATION_ERROR` | 是 | DNS / TLS / 导航失败 |
+| `DOMAIN_ESCAPE` | 否 | 导航离开插件允许域 |
 | `CHALLENGE_UNSUPPORTED` | 否 | |
 | `HUMAN_INPUT_TIMEOUT` / `HUMAN_INPUT_REJECTED` | 否 | |
 | `DRIVER_FAILED` | 是，一次 | 浏览器崩溃 |
@@ -510,7 +536,7 @@ sequenceDiagram
   API->>W: enqueue Job
   W->>O: run
   O->>S: lock(session_id)
-  S->>D: launch persistent Chrome
+  S->>D: 复用或拉起保温 Chrome
   O->>D: goto(url)
   O->>C: detect
   alt 硬拦截
@@ -527,7 +553,7 @@ sequenceDiagram
   end
   O->>O: 被动登录检查
   O->>D: content / screenshot
-  O->>S: unlock, persist profile
+  O->>S: 归还保温浏览器, unlock, persist profile
   API-->>App: html
 ```
 
@@ -628,7 +654,7 @@ stateDiagram-v2
 
 约束：
 
-- 同一时刻一个 session 最多一个 Chrome 进程。
+- 同一时刻一个 session 最多一个 Chrome 进程。该进程可在 fetch 之间保温，但锁仍按会话互斥。
 - `awaiting_human` 仍持有锁；对应 Job 为 `needs_input`。
 - `cooldown` 期间普通 fetch 返回服务层 409 `SESSION_COOLDOWN`。冷却同时作用于该会话绑定的出口，避免立刻再撞硬拦截。
 - 进程崩溃后，启动时把进行中状态扫回 `unhealthy` 或 `ready`。
@@ -641,8 +667,9 @@ stateDiagram-v2
 
 - 进程内一个 asyncio worker。
 - 全局同时只跑一个浏览器任务。
-- 会话锁仍然要实现。
+- 会话锁仍然要实现。保温中的 Chrome 也不能被第二个任务同时使用。
 - 本地 `local` 模式窗口可见，单 worker 也避免多个 Chrome 窗口抢焦点。
+- 每个会话的 persistent context 在空闲超时前保持常驻。
 
 以后扩到 N 时，同一 `session_id` 仍必须互斥，限流按 `site_id` 跨 worker 共享。
 
@@ -696,6 +723,8 @@ browser:
   headed: true
   no_viewport: true
   chrome_args_policy: patchright_default_only
+  idle_timeout_s: 600
+  recycle_after_fetches: 300
 
 sessions:
   auto_relogin: true
@@ -712,6 +741,10 @@ human_input:
   broker: terminal
   default_timeout_s: 180
   novnc_enabled: false
+  novnc_bind_host: 127.0.0.1
+  novnc_password_required: true
+  novnc_view_only_default: true
+  novnc_auto_stop_s: 300
   novnc_url: null
 
 egress:
@@ -725,7 +758,7 @@ debug:
   return_cookies: false
 ```
 
-启动时校验：必须 headed；禁止自定义 UA；`worker_count>1` 第一期拒绝；`runtime.mode` 只能是 `local` 或 `docker`；`hide_window` 必须为 false；`passive_login_check` 必须为 true。
+启动时校验：必须 headed；禁止自定义 UA；`worker_count>1` 第一期拒绝；`runtime.mode` 只能是 `local` 或 `docker`；`hide_window` 必须为 false；`passive_login_check` 必须为 true；noVNC 必须绑定 `127.0.0.1` 且要求密码。
 
 ---
 
@@ -746,7 +779,9 @@ debug:
 
 - 镜像安装 Google Chrome stable、Xvfb、Python 运行时。
 - Chrome 以 headed 方式连容器内 `DISPLAY`。
-- noVNC 可选、按需打开，用来看这块显示。默认关闭；打开时必须内网或加认证。
+- noVNC 默认关闭。需要人工介入时按需拉起，结束后或超过 `novnc_auto_stop_s` 后停掉。
+- noVNC 只绑定 `127.0.0.1`。远程访问走 SSH tunnel 或 Tailscale，不把端口暴露到公网。
+- 必须设置密码。默认 view-only，要操作浏览器需显式切到 control。
 - Linux 主机上的 headed + Xvfb 已有 2/2 通过记录。Docker 镜像的文件系统、字体、GPU/软件渲染与那次实验环境不同，**镜像仍需单独复测**。
 
 ### 13.3 Apple Silicon 与 Chrome 架构风险
@@ -769,6 +804,7 @@ debug:
 - Profile 目录权限收紧。
 - 按站点限流。家宽 IP 被打脏会影响所有者自己上网，不只是这一次抓取。
 - 硬拦截后通知所有者，并进入 cooldown。
+- noVNC 能看到已登录浏览器和 OTP 输入，按第 13.2 节的绑定、密码、view-only、按需启停执行。
 
 ---
 
@@ -782,6 +818,9 @@ debug:
 - FakeDriver 编排返回 HTML，且默认 `cookies is None`。
 - Cloudflare 点击点；硬拦截进入 cooldown 且不重试。
 - 示例插件 OTP 路径。
+- 连续两次 fetch 复用同一保温浏览器。
+- 按域名路由到插件；越权 URL 返回 `DOMAIN_NOT_ALLOWED`。
+- noVNC 默认绑定本机、要求密码、view-only。
 
 ### 15.2 集成测试
 
@@ -793,7 +832,7 @@ debug:
 
 ### 15.3 本骨架的测试
 
-`tests/test_skeleton.py` 覆盖导入、配置默认值、错误分层、假驱动 fetch、硬拦截冷却、OTP 插件。
+`tests/test_skeleton.py` 覆盖导入、配置默认值、错误分层、假驱动 fetch、硬拦截冷却、OTP 插件、浏览器保温、域名路由和 noVNC 默认策略。
 
 ---
 
@@ -834,16 +873,26 @@ debug:
    依据：每次都打开账户页会放大流量。  
    风险：若跳过被动检查，可能把已掉线页面当成有效内容静默返回。因此被动检查不能关。
 
+8. **浏览器保温（已解决）**  
+   fetch 之间保持 browser / persistent context 常驻，以便更快、保留热 JS 状态、更像真人。空闲超时默认约 10 分钟，超时后关闭。达到 N 次 fetch 后回收，默认几百次，可配置（骨架默认 300）。检测到崩溃则自动 relaunch。每会话锁仍然生效。  
+   依据：每次 launch/close 成本高，也不像持续使用中的真人浏览器。
+
+9. **插件隔离（已解决）**  
+   插件按域名路由。注册表把 host pattern 映射到插件。每个插件声明允许域名列表，覆盖 SSO / 登录跳转（例如 `accounts.google.com`）。插件只能拿自己的 credential ref 和自己的会话/profile；导航离开允许域会被拒绝或标记。个人自用场景下，进程内插件加作用域限制足够，P1 不做沙箱。  
+   依据：所有者偏好按域名路由；个人实验室不需要先上子进程隔离。
+
+10. **noVNC 安全（已解决）**  
+    noVNC 能完整控制持有登录态的浏览器，也能看到 OTP 输入。默认只绑定 `127.0.0.1`；远程访问走 SSH tunnel 或 Tailscale；必须设密码；默认 view-only，要操作需显式切到 control；默认关闭，仅在需要人工介入时按需启动，结束后停止，并带自动停止超时。  
+    依据：这是最高敏感面，不能常开，也不能裸露到非本机地址。第一期不把操作录像列为默认能力。
+
 ### 16.2 仍开放
 
-1. **浏览器保温**：第一期每次 launch/close 是否可接受？
-2. **插件加载**：进程内 Python 插件足够，还是要隔离到子进程？
-3. **noVNC 安全**：谁可以打开、是否一次性链接、操作是否录像。
-4. **多站点同一 Chrome profile**：本设计禁止。是否有跨站同一账号的真实需求？
-5. **法律与站点条款**：具体站点是否允许自动化，由使用方判断。
-6. **Camoufox / 云浏览器**：何时值得再测？
-7. **Kitesurf 类托管浏览器**：是否在驱动层明确拒绝带 Worker / Bot Auth 特征的远程浏览器？
-8. **Docker 镜像复测、Apple Silicon amd64 模拟、家宽 IP 变更检测**：已记录为风险，需要后续实验数据。
+1. **多站点同一 Chrome profile**：本设计禁止。是否有跨站同一账号的真实需求？
+2. **法律与站点条款**：具体站点是否允许自动化，由使用方判断。
+3. **Camoufox / 云浏览器**：何时值得再测？
+4. **Kitesurf 类托管浏览器**：是否在驱动层明确拒绝带 Worker / Bot Auth 特征的远程浏览器？
+5. **Docker 镜像复测、Apple Silicon amd64 模拟、家宽 IP 变更检测**：已记录为风险，需要后续实验数据。
+6. **noVNC 操作是否录像**：安全默认已定，录像仍可后议。
 
 ---
 
@@ -852,16 +901,16 @@ debug:
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | P0 本 PR | 设计文档 + 接口骨架 + 假驱动测试 | 文档可评审；`pytest` 通过 |
-| P1 驱动与挑战 | PatchrightDriver、Cloudflare 软/硬失败、`local` 与 `docker` 模式、Docker 镜像复测 | 在目标部署形态下记录通过率 |
+| P1 驱动与挑战 | PatchrightDriver、Cloudflare 软/硬失败、保温池、`local` 与 `docker` 模式、Docker 镜像复测 | 在目标部署形态下记录通过率；连续 fetch 复用同一 context |
 | P2 会话 | profile 落盘、默认家宽出口、可选固定代理、锁、被动/主动登录检查、cooldown、`cf_clearance` 复用 | 第二次 fetch 不再点挑战（在有效期内） |
-| P3 插件与登录 | 一个真实自有账号站点、CredentialStore、TerminalBroker、TOTP 捷径、Job `needs_input` | 登录后能抓需登录页 |
-| P4 远程人工 | Webhook 或 Telegram、失败截图、按需 noVNC | 超过 `sync_wait_s` 后可轮询并提交输入 |
+| P3 插件与登录 | 按域名路由、允许域与凭据作用域、一个真实自有账号站点、CredentialStore、TerminalBroker、TOTP 捷径、Job `needs_input` | 登录后能抓需登录页；越权域被拒绝 |
+| P4 远程人工 | Webhook 或 Telegram、失败截图、按需 noVNC（本机绑定、密码、默认只读） | 超过 `sync_wait_s` 后可轮询并提交输入 |
 | P5 多 worker | N&gt;1、按会话互斥、按站点限流 | 两会话并行、同会话仍串行 |
 
 ---
 
 ## 18. 骨架与设计的对应关系
 
-骨架已跟上本次拍板：`RunMode`、`Job`、两层错误码、默认不回传 Cookie、硬拦截 cooldown、被动登录检查、配置默认 `local`。
+骨架已跟上本次拍板：`RunMode`、`Job`、两层错误码、默认不回传 Cookie、硬拦截 cooldown、被动登录检查、配置默认 `local`、浏览器保温池、按域名路由与作用域、noVNC 默认策略。
 
-骨架未实现：真 Chrome、真挑战点击与 reload 重试、完整 FastAPI 进程、真实 vault、真实 Telegram、家宽 IP 变更检测。这些留到 P1–P4。
+骨架未实现：真 Chrome、真挑战点击与 reload 重试、完整 FastAPI 进程、真实 vault、真实 Telegram、家宽 IP 变更检测、真正拉起 noVNC 进程。这些留到 P1–P4。

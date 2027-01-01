@@ -33,16 +33,23 @@ class FakeDriver:
         self.gotos: list[str] = []
         self.clicks: list[Point] = []
         self.closed = 0
+        self.alive = True
         self._current_url = "about:blank"
 
     async def launch(self, spec: LaunchSpec) -> BrowserHandle:
         if not spec.headed or not spec.no_viewport:
             raise RuntimeError("FakeDriver still enforces headed + no_viewport")
         self.launched.append(spec)
+        self.alive = True
         return BrowserHandle(session_id=spec.user_data_dir, driver_name=self.name, raw=spec)
 
     async def close(self, handle: BrowserHandle) -> None:
         self.closed += 1
+        self.alive = False
+
+    async def is_alive(self, handle: BrowserHandle) -> bool:
+        _ = handle
+        return self.alive
 
     async def goto(self, handle: BrowserHandle, url: str, timeout_s: float) -> NavigationInfo:
         self.gotos.append(url)

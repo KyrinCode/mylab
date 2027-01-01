@@ -59,6 +59,8 @@ class BrowserDriver(Protocol):
 
     async def current_url(self, handle: BrowserHandle) -> str: ...
 
+    async def is_alive(self, handle: BrowserHandle) -> bool: ...
+
 
 class ChallengeContext(Protocol):
     remaining_timeout_s: float
@@ -107,9 +109,12 @@ class PluginContext(Protocol):
 
 class SitePlugin(Protocol):
     site_id: str
-    origins: tuple[str, ...]
+    allowed_domains: tuple[str, ...]
+    credential_prefixes: tuple[str, ...]
 
     def matches(self, url: str) -> bool: ...
+
+    def allows_navigation(self, url: str) -> bool: ...
 
     def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
         """零额外流量：根据最终 URL、登录跳转和页面标记判断。None 表示无法判断。"""

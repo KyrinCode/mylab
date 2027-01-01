@@ -23,6 +23,7 @@
 - fetch service 默认只返回 HTML / 截图；Cookie 留在服务边界内，业务解析留在主应用。
 - 一个账号绑定一份 persistent profile 和一条固定出口。家宽默认直连；凭据只通过 ref 在登录时读取。
 - 运行模式可在 macOS `local`（本机 Chrome，窗口可见）和 `docker`（Chrome + Xvfb）之间切换。
+- 浏览器在 fetch 之间保温；插件按域名路由并限制允许域；noVNC 默认关闭且只绑本机。
 
 实测记录（2027-01-01，机房 IP，无代理，每项 2 次）：
 

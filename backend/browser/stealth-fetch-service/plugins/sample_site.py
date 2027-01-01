@@ -4,21 +4,26 @@ from __future__ import annotations
 
 from stealth_fetch.errors import ErrorCode
 from stealth_fetch.models import FetchRequest, FetchResult, LoginOutcome
+from stealth_fetch.plugin.scope import url_allowed
 from stealth_fetch.protocols import BrowserDriver, PluginContext
 
 
 class SampleSitePlugin:
     site_id = "sample"
-    origins = ("https://sample.test",)
+    allowed_domains = ("sample.test", "accounts.sample.test")
+    credential_prefixes = ("vault/sample",)
     login_url_prefix = "https://sample.test/login"
     logged_in_marker = "data-logged-in"
     logged_out_markers = ("data-login-form",)
 
     def matches(self, url: str) -> bool:
-        return url.startswith(self.origins)
+        return url_allowed(url, self.allowed_domains, allow_service_hosts=False)
+
+    def allows_navigation(self, url: str) -> bool:
+        return url_allowed(url, self.allowed_domains, allow_service_hosts=True)
 
     def passive_logged_in(self, *, final_url: str, html: str) -> bool | None:
-        if final_url.startswith(self.login_url_prefix):
+        if final_url.startswith(self.login_url_prefix) or "accounts.sample.test" in final_url:
             return False
         if any(marker in html for marker in self.logged_out_markers):
             return False

@@ -15,7 +15,8 @@ from stealth_fetch.models import (
     HumanInputResponse,
     Session,
 )
-from stealth_fetch.protocols import BrowserDriver, CredentialStore, HumanInputBroker
+from stealth_fetch.plugin.scope import credential_ref_allowed
+from stealth_fetch.protocols import BrowserDriver, CredentialStore, HumanInputBroker, SitePlugin
 
 
 class RuntimePluginContext:
@@ -23,13 +24,17 @@ class RuntimePluginContext:
         self,
         *,
         session: Session,
+        plugin: SitePlugin,
         driver: BrowserDriver,
         handle: BrowserHandle,
         broker: HumanInputBroker,
         credentials: CredentialStore,
         human_timeout_s: float = 180.0,
     ) -> None:
+        if session.site_id != plugin.site_id:
+            raise FetchError(ErrorCode.INVALID_REQUEST, "session is not bound to this plugin")
         self.session = session
+        self.plugin = plugin
         self.driver = driver
         self.handle = handle
         self._broker = broker
@@ -37,9 +42,15 @@ class RuntimePluginContext:
         self._human_timeout_s = human_timeout_s
 
     async def credentials(self) -> Credentials:
-        if not self.session.credential_ref:
+        ref = self.session.credential_ref
+        if not ref:
             raise FetchError(ErrorCode.CREDENTIAL_UNAVAILABLE, "session has no credential_ref")
-        return await self._credentials.get(self.session.credential_ref)
+        if not credential_ref_allowed(ref, self.plugin.credential_prefixes):
+            raise FetchError(
+                ErrorCode.CREDENTIAL_UNAVAILABLE,
+                "plugin cannot read credential refs outside its own prefixes",
+            )
+        return await self._credentials.get(ref)
 
     async def ask_human(
         self,
@@ -62,10 +73,16 @@ class RuntimePluginContext:
         return await self._broker.request(req)
 
     async def totp_code(self) -> str | None:
+        ref = self.session.totp_ref
+        if ref and not credential_ref_allowed(ref, self.plugin.credential_prefixes):
+            raise FetchError(ErrorCode.CREDENTIAL_UNAVAILABLE, "totp_ref is outside plugin scope")
         # TODO: 若 session.totp_ref 存在，从 vault 取 secret，再用 pyotp 生成。
         return None
 
     async def email_code(self, *, since: datetime, pattern: str) -> str | None:
+        ref = self.session.imap_ref
+        if ref and not credential_ref_allowed(ref, self.plugin.credential_prefixes):
+            raise FetchError(ErrorCode.CREDENTIAL_UNAVAILABLE, "imap_ref is outside plugin scope")
         # TODO: 若 session.imap_ref 存在，用 IMAP 取信并按 pattern 抽取。
         _ = (since, pattern)
         return None

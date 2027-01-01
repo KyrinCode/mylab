@@ -19,6 +19,8 @@ browser:
   headed: true
   no_viewport: true
   chrome_args_policy: patchright_default_only
+  idle_timeout_s: 600           # 保温空闲约 10 分钟后关闭
+  recycle_after_fetches: 300    # 达到次数后回收 persistent context
 
 sessions:
   auto_relogin: true
@@ -39,6 +41,10 @@ human_input:
   broker: terminal
   default_timeout_s: 180
   novnc_enabled: false
+  novnc_bind_host: 127.0.0.1
+  novnc_password_required: true
+  novnc_view_only_default: true
+  novnc_auto_stop_s: 300
   novnc_url: null
 
 credentials:

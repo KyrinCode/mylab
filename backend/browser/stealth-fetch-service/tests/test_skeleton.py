@@ -19,7 +19,9 @@ from stealth_fetch.driver.patchright_driver import PatchrightDriver
 from stealth_fetch.errors import ErrorCode, ErrorLayer, FetchError, error_layer, http_status_for
 from stealth_fetch.models import BBox, Credentials, FetchRequest, FrameInfo, Job, JobState, Session
 from stealth_fetch.orchestrator import FetchOrchestrator
+from stealth_fetch.novnc import NoVncController
 from stealth_fetch.plugin.registry import PluginRegistry
+from stealth_fetch.session.browser_pool import BrowserPool
 from stealth_fetch.session.manager import SessionManager
 from stealth_fetch.session.store import MemorySessionStore
 
@@ -59,6 +61,10 @@ def test_config_defaults_to_local_visible_chrome() -> None:
     assert cfg.runtime.worker_count == 1
     assert cfg.runtime.mode == "local"
     assert cfg.debug.return_cookies is False
+    assert cfg.browser.idle_timeout_s == 600
+    assert cfg.browser.recycle_after_fetches == 300
+    assert cfg.human_input.novnc_bind_host == "127.0.0.1"
+    assert cfg.human_input.novnc_password_required is True
     docker = config_from_mapping({"runtime": {"mode": "docker"}})
     assert docker.runtime.mode == "docker"
 
@@ -136,6 +142,71 @@ def test_sample_plugin_asks_human_for_otp() -> None:
     assert "data-logged-in" in result.html
 
 
+def test_browser_stays_warm_across_fetches() -> None:
+    html = "<html><body data-logged-in>ok</body></html>"
+    driver = FakeDriver(html=html)
+    store = MemorySessionStore()
+    plugins = PluginRegistry()
+    plugins.register(SampleSitePlugin())
+    pool = BrowserPool(driver, idle_timeout_s=600, recycle_after_fetches=300)
+
+    async def _twice() -> None:
+        await store.put(
+            Session(
+                session_id="s1",
+                account_id="acct-1",
+                site_id="sample",
+                user_data_dir="/tmp/stealth-fetch-s1",
+                credential_ref="vault/sample/acct-1",
+            )
+        )
+        orchestrator = FetchOrchestrator(
+            driver=driver,
+            sessions=SessionManager(store),
+            plugins=plugins,
+            broker=FakeBroker(),
+            credentials=MemoryCredentialStore(
+                {"vault/sample/acct-1": Credentials(username="u", password="p")}
+            ),
+            challenges=[CloudflareChallengeHandler()],
+            browser_pool=pool,
+        )
+        req = FetchRequest(url="https://sample.test/home", session_id="s1", returns=["html"])
+        first = await orchestrator.fetch(req)
+        second = await orchestrator.fetch(req)
+        assert first.ok and second.ok
+
+    asyncio.run(_twice())
+    assert len(driver.launched) == 1
+    assert driver.closed == 0
+
+
+def test_plugin_routes_by_domain_and_blocks_escape() -> None:
+    plugins = PluginRegistry()
+    plugins.register(SampleSitePlugin())
+    assert plugins.route("https://accounts.sample.test/login").site_id == "sample"
+    result = asyncio.run(
+        _run_fetch(
+            html="<html><body data-logged-in>ok</body></html>",
+            url="https://evil.test/",
+        )
+    )
+    assert result.ok is False
+    assert result.error_code == ErrorCode.DOMAIN_NOT_ALLOWED
+
+
+def test_novnc_defaults_are_locked_down() -> None:
+    ctl = NoVncController()
+    assert ctl.config.bind_host == "127.0.0.1"
+    assert ctl.config.password_required is True
+    assert ctl.config.view_only_default is True
+    ctl.start_on_demand()
+    assert ctl.running is True
+    assert ctl.view_only is True
+    ctl.stop()
+    assert ctl.running is False
+
+
 class _LoginAwarePlugin(SampleSitePlugin):
     async def login(self, ctx):  # type: ignore[no-untyped-def]
         outcome = await super().login(ctx)
@@ -152,6 +223,7 @@ async def _run_fetch(
     broker: FakeBroker | None = None,
     plugin: SampleSitePlugin | None = None,
     store: MemorySessionStore | None = None,
+    url: str = "https://sample.test/home",
 ):
     driver = driver or FakeDriver(html=html)
     store = store or MemorySessionStore()
@@ -177,5 +249,5 @@ async def _run_fetch(
         challenges=[CloudflareChallengeHandler()],
     )
     return await orchestrator.fetch(
-        FetchRequest(url="https://sample.test/home", session_id="s1", returns=["html"])
+        FetchRequest(url=url, session_id="s1", returns=["html"])
     )
