@@ -1,0 +1,37 @@
+# 根目录只放不会误伤的通用规则；
+# build/、dist/、out/、cache/ 等工具产物目录由各实验自带的 .gitignore 处理。
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.keystore
+
+# Rust
+target/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Foundry
+broadcast/
+
+# ZK artifacts
+*.zkey
+*.ptau
+*.r1cs
+*.sym
