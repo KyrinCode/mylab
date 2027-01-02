@@ -11,13 +11,14 @@ from fastapi.testclient import TestClient
 from sites.sample_site import SampleSitePlugin
 from stealth_fetch.api import create_app
 from stealth_fetch.cloudflare import CloudflareChallenge, turnstile_click_point
+from stealth_fetch.models import ClickProfile
 from stealth_fetch.config import load_config
 from stealth_fetch.credentials import LocalCredentialStore
 from stealth_fetch.driver import FakeDriver
 from stealth_fetch.errors import ErrorCode, FetchError
 from stealth_fetch.models import BBox, Credentials, FetchRequest, FrameInfo, LaunchSpec
 from stealth_fetch.orchestrator import FetchService
-from stealth_fetch.plugins import PluginRegistry
+from stealth_fetch.plugins import PluginRegistry, load_plugins
 from stealth_fetch.session import SessionManager
 
 TOKEN = "test-token"
@@ -74,6 +75,30 @@ def test_challenge_click_then_redetect(tmp_path: Path) -> None:
         resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
         assert resp.status_code == 200
         assert driver.clicks and driver.clicks[0].x == 40
+        assert resp.json()["result"]["target_status"] == 200
+
+
+def test_passed_challenge_reports_final_status(tmp_path: Path) -> None:
+    driver = FakeDriver(
+        html="<html><body data-logged-in>challenge</body></html>",
+        frames=[FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))],
+        status=403,
+        headers={"cf-mitigated": "challenge"},
+    )
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 200
+        assert resp.json()["result"]["ok"] is True
+        assert resp.json()["result"]["target_status"] == 200
+
+    driver.latest_nav_available = False
+    driver.status = 403
+    driver.headers = {"cf-mitigated": "challenge"}
+    driver.frames_data = [FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))]
+    driver.html = "<html><body data-logged-in>challenge</body></html>"
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.json()["result"]["target_status"] is None
 
 
 def test_challenge_not_cleared_fails(tmp_path: Path) -> None:
@@ -87,6 +112,25 @@ def test_challenge_not_cleared_fails(tmp_path: Path) -> None:
         assert resp.status_code == 200
         assert resp.json()["result"]["error_code"] == ErrorCode.CHALLENGE_FAILED.value
         assert driver.reloads == 1
+
+
+def test_challenge_403_is_not_hard_block() -> None:
+    driver = FakeDriver(
+        html="<html>_cf_chl_opt</html>",
+        status=403,
+        headers={"cf-mitigated": "challenge"},
+    )
+    challenge = CloudflareChallenge(ClickProfile(wait_before_s=0, iframe_wait_s=0, outcome_wait_s=0, poll_s=0))
+
+    async def _run() -> None:
+        handle = await driver.launch(LaunchSpec("/tmp/x"))
+        page = await driver.new_page(handle)
+        nav = await driver.goto(page, "https://sample.test/", 5)
+        detected = await challenge.detect(driver, page, nav)
+        assert detected is not None
+        assert detected.kind != "hard_block"
+
+    asyncio.run(_run())
 
 
 def test_hard_block_cools_down(tmp_path: Path) -> None:
@@ -155,6 +199,90 @@ def test_sessions_and_profile_rules(tmp_path: Path) -> None:
         _assert_safe_profile(Path.home() / "Library/Application Support/Google/Chrome", tmp_path)
 
 
+def test_load_plugins_skips_private_and_rejects_duplicates(tmp_path: Path) -> None:
+    (tmp_path / "_template.py").write_text("class Hidden:\n    site_id = 'hidden'\n    allowed_domains = ('x.test',)\n    def passive_logged_in(self, **kwargs):\n        return None\n", encoding="utf-8")
+    (tmp_path / "one.py").write_text(
+        "class One:\n    site_id = 'one'\n    allowed_domains = ('one.test',)\n    min_interval_s = 0\n    public_paths = ()\n    def passive_logged_in(self, **kwargs):\n        return None\n",
+        encoding="utf-8",
+    )
+    registry = load_plugins(str(tmp_path))
+    assert registry.get("one").site_id == "one"
+    with pytest.raises(FetchError):
+        registry.get("hidden")
+    (tmp_path / "two.py").write_text(
+        "class Two:\n    site_id = 'one'\n    allowed_domains = ('two.test',)\n    min_interval_s = 0\n    public_paths = ()\n    def passive_logged_in(self, **kwargs):\n        return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(FetchError):
+        load_plugins(str(tmp_path))
+
+
+def test_load_plugins_reads_private_dir(tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "_skip.py").write_text("class Skip:\n    site_id = 'skip'\n    allowed_domains = ('x.test',)\n    def passive_logged_in(self, **kwargs):\n        return None\n", encoding="utf-8")
+    (private / "local.py").write_text(
+        "class Local:\n    site_id = 'local'\n    allowed_domains = ('local.test',)\n    min_interval_s = 0\n    public_paths = ()\n    def passive_logged_in(self, **kwargs):\n        return None\n",
+        encoding="utf-8",
+    )
+    registry = load_plugins(str(tmp_path))
+    assert registry.get("local").site_id == "local"
+    with pytest.raises(FetchError):
+        registry.get("skip")
+
+
+def test_click_loop_redetects_until_clear() -> None:
+    driver = FakeDriver(
+        html="<html><body>_cf_chl_opt</body></html>",
+        frames=[FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))],
+        challenge_clears_on_click=True,
+    )
+    challenge = CloudflareChallenge(ClickProfile(wait_before_s=0, iframe_wait_s=0, outcome_wait_s=0, poll_s=0))
+
+    async def _run() -> None:
+        handle = await driver.launch(LaunchSpec("/tmp/x"))
+        page = await driver.new_page(handle)
+        nav = await driver.goto(page, "https://sample.test/", 5)
+        detection = await challenge.detect(driver, page, nav)
+        assert detection is not None
+        result = await challenge.resolve(driver, page, detection, nav)
+        assert result.value == "passed"
+        assert driver.clicks
+
+    asyncio.run(_run())
+
+
+def test_detect_retries_navigation_race() -> None:
+    class RacingDriver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__(
+                html="<html><body data-logged-in>cleared</body></html>",
+                frames=[],
+            )
+            self.races = 1
+
+        async def frames(self, page: object) -> list[FrameInfo]:
+            if self.races:
+                self.races -= 1
+                raise RuntimeError(
+                    "Page.query_selector_all: Execution context was destroyed, most likely because of a navigation."
+                )
+            return await super().frames(page)  # type: ignore[arg-type]
+
+    driver = RacingDriver()
+    challenge = CloudflareChallenge(ClickProfile(wait_before_s=0, iframe_wait_s=0, outcome_wait_s=0, poll_s=0))
+
+    async def _run() -> None:
+        handle = await driver.launch(LaunchSpec("/tmp/x"))
+        page = await driver.new_page(handle)
+        nav = await driver.goto(page, "https://sample.test/", 5)
+        detected = await challenge.detect(driver, page, nav)
+        assert detected is None
+        assert driver.races == 0
+
+    asyncio.run(_run())
+
+
 def test_cf_clearance_is_not_success() -> None:
     driver = FakeDriver(
         html="<html>_cf_chl_opt</html>",
@@ -196,5 +324,8 @@ def _service(
         credentials=creds,
         sync_wait_s=2.0,
         fetch_timeout_s=5.0,
+        challenge=CloudflareChallenge(
+            ClickProfile(wait_before_s=0.0, iframe_wait_s=0.0, outcome_wait_s=0.0, poll_s=0.0)
+        ),
     )
     return service, sessions

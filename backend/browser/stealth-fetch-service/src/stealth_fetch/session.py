@@ -65,6 +65,10 @@ class SessionManager:
         recycle_after_fetches: int | None = None,
         cooldown_s: float = 1800.0,
         proxy: str | None = None,
+        headed: bool = True,
+        channel: str = "chrome",
+        executable_path: str | None = None,
+        chromium_sandbox: bool = True,
     ) -> None:
         self.driver = driver
         self.profile_root = Path(profile_root).resolve()
@@ -72,6 +76,10 @@ class SessionManager:
         self.recycle_after_fetches = recycle_after_fetches
         self.cooldown_s = cooldown_s
         self.proxy = proxy
+        self.headed = headed
+        self.channel = channel
+        self.executable_path = executable_path
+        self.chromium_sandbox = chromium_sandbox
         self._warm: dict[str, WarmBrowser] = {}
         self._locks: dict[str, ProfileLock] = {}
         self.profile_root.mkdir(parents=True, exist_ok=True)
@@ -157,7 +165,14 @@ class SessionManager:
                 warm = None
         if warm is None:
             handle = await self.driver.launch(
-                LaunchSpec(user_data_dir=session.user_data_dir, proxy=self.proxy)
+                LaunchSpec(
+                    user_data_dir=session.user_data_dir,
+                    proxy=self.proxy,
+                    headed=self.headed,
+                    channel=self.channel,
+                    executable_path=self.executable_path,
+                    chromium_sandbox=self.chromium_sandbox,
+                )
             )
             warm = WarmBrowser(handle=handle)
             self._warm[session.session_id] = warm

@@ -11,11 +11,11 @@ from fastapi.responses import JSONResponse
 
 from stealth_fetch.config import AppConfig, load_config
 from stealth_fetch.credentials import LocalCredentialStore
-from stealth_fetch.driver import FakeDriver
+from stealth_fetch.driver import PatchrightDriver
 from stealth_fetch.errors import ErrorCode, FetchError, http_status_for
 from stealth_fetch.models import FetchRequest, Job, JobState
 from stealth_fetch.orchestrator import FetchService, job_http_status
-from stealth_fetch.plugins import PluginRegistry
+from stealth_fetch.plugins import load_plugins
 from stealth_fetch.session import SessionManager
 
 
@@ -71,7 +71,7 @@ def session_payload(session: Any) -> dict[str, Any]:
 
 def build_service(config: AppConfig | None = None) -> FetchService:
     cfg = config or load_config()
-    driver = FakeDriver()
+    driver = PatchrightDriver()
     sessions = SessionManager(
         driver,
         profile_root=cfg.profile_root,
@@ -79,11 +79,15 @@ def build_service(config: AppConfig | None = None) -> FetchService:
         recycle_after_fetches=cfg.recycle_after_fetches,
         cooldown_s=cfg.cooldown_s,
         proxy=cfg.proxy,
+        headed=cfg.headed,
+        channel=cfg.channel,
+        executable_path=cfg.executable_path,
+        chromium_sandbox=cfg.chromium_sandbox,
     )
     return FetchService(
         driver=driver,
         sessions=sessions,
-        plugins=PluginRegistry(),
+        plugins=load_plugins(cfg.sites_dir, cfg.extra_sites_dirs),
         credentials=LocalCredentialStore(cfg.credentials_path),
         sync_wait_s=cfg.sync_wait_s,
         human_input_timeout_s=cfg.human_input_timeout_s,

@@ -11,6 +11,7 @@ class SampleSitePlugin:
     allowed_domains = ("sample.test", "accounts.sample.test")
     min_interval_s = 0.0
     public_paths: tuple[str, ...] = ()
+    login_url = "https://sample.test/login"
 
     def passive_logged_in(self, *, final_url: str, html: str) -> LoginState:
         if final_url.startswith("https://sample.test/login") or "accounts.sample.test" in final_url:

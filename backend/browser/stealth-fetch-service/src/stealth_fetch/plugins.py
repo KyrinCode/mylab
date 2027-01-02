@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Protocol
+from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -124,6 +125,41 @@ class RuntimePluginContext:
             self._job.waiter = None
             if self._job.state is JobState.NEEDS_INPUT:
                 transition_job(self._job, JobState.RUNNING)
+
+
+def load_plugins(directory: str, extra_dirs: list[str] | tuple[str, ...] | None = None) -> PluginRegistry:
+    registry = PluginRegistry()
+    directories = [directory, str(Path(directory) / "private"), *(extra_dirs or ())]
+    seen: set[str] = set()
+    for item in directories:
+        root = Path(item)
+        key = str(root.resolve()) if root.exists() else str(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        _load_plugin_dir(registry, root)
+    return registry
+
+
+def _load_plugin_dir(registry: PluginRegistry, root: Path) -> None:
+    import importlib.util
+
+    if not root.is_dir():
+        return
+    for path in sorted(root.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location(f"stealth_sites_{path.stem}_{abs(hash(str(path)))}", path)
+        if spec is None or spec.loader is None:
+            raise FetchError(ErrorCode.INVALID_REQUEST, f"cannot load plugin: {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for value in vars(module).values():
+            if not isinstance(value, type):
+                continue
+            if not hasattr(value, "site_id") or not hasattr(value, "passive_logged_in"):
+                continue
+            registry.register(value())
 
 
 class PluginRegistry:
