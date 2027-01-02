@@ -1,0 +1,73 @@
+name: gossip-discovery
+
+x-node: &node
+  image: gossip-discovery:local
+  volumes: ["${RUN_DIR:-./out/current}:/data"]
+  command: ["node"]
+
+x-local: &local
+  <<: *node
+  profiles: ["local", "local-dht"]
+  networks: [local]
+
+x-a: &subnet-a
+  <<: *node
+  cap_add: [NET_ADMIN]
+  profiles: ["subnets", "subnets-dht"]
+  networks: [subnet_a]
+  environment: &route-a
+    ROUTE_VIA: 172.28.0.253
+    ROUTE_DEST: 172.29.0.0/16
+
+x-b: &subnet-b
+  <<: *node
+  cap_add: [NET_ADMIN]
+  profiles: ["subnets", "subnets-dht"]
+  networks: [subnet_b]
+  environment: &route-b
+    ROUTE_VIA: 172.29.0.253
+    ROUTE_DEST: 172.28.0.0/16
+
+services:
+  bootnode:
+    <<: *node
+    profiles: ["local-dht"]
+    command: [bootnode, --listen, /ip4/0.0.0.0/tcp/4001, --key-file, /data/bootnode.key, --addr-file, /data/bootnode.addr]
+    networks: [local]
+  bootnode-subnets:
+    <<: *node
+    profiles: ["subnets-dht"]
+    command: [bootnode, --listen, /ip4/0.0.0.0/tcp/4001, --key-file, /data/bootnode.key, --addr-file, /data/bootnode.addr]
+    networks:
+      subnet_a: {ipv4_address: 172.28.0.254}
+      subnet_b: {ipv4_address: 172.29.0.254}
+  router:
+    image: gossip-discovery:local
+    profiles: ["subnets", "subnets-dht"]
+    cap_add: [NET_ADMIN]
+    command: [sleep, infinity]
+    sysctls: {net.ipv4.ip_forward: "1"}
+    networks:
+      subnet_a: {ipv4_address: 172.28.0.253}
+      subnet_b: {ipv4_address: 172.29.0.253}
+
+  node-1: {<<: *local, environment: {NODE_NAME: node-1, RENDEZVOUS: "${RENDEZVOUS_1:-mylab/gossip-discovery/v1}", WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-2: {<<: *local, environment: {NODE_NAME: node-2, RENDEZVOUS: "${RENDEZVOUS_2:-mylab/gossip-discovery/v1}", WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-3: {<<: *local, environment: {NODE_NAME: node-3, RENDEZVOUS: "${RENDEZVOUS_3:-mylab/gossip-discovery/v1}", WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-4: {<<: *local, environment: {NODE_NAME: node-4, RENDEZVOUS: "${RENDEZVOUS_4:-mylab/gossip-discovery/v1}", WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-5: {<<: *local, environment: {NODE_NAME: node-5, RENDEZVOUS: "${RENDEZVOUS_5:-mylab/gossip-discovery/v1}", WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+
+  node-a-1: {<<: *subnet-a, environment: {<<: *route-a, NODE_NAME: node-a-1, WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-a-2: {<<: *subnet-a, environment: {<<: *route-a, NODE_NAME: node-a-2, WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-a-3: {<<: *subnet-a, environment: {<<: *route-a, NODE_NAME: node-a-3, WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-b-1: {<<: *subnet-b, environment: {<<: *route-b, NODE_NAME: node-b-1, WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+  node-b-2: {<<: *subnet-b, environment: {<<: *route-b, NODE_NAME: node-b-2, WAIT_BOOTSTRAP_FILE: "${WAIT_BOOTSTRAP_FILE:-}", DISCOVERY: "${DISCOVERY:-dht}", DHT_MODE: "${DHT_MODE:-server}", PUBLISH_DELAY: "${PUBLISH_DELAY:-8s}", PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-200ms}", PUBLISH_COUNT: "${PUBLISH_COUNT:-8}", DURATION: "${DURATION:-18s}"}}
+
+networks:
+  local: {driver: bridge}
+  subnet_a:
+    driver: bridge
+    ipam: {config: [{subnet: 172.28.0.0/16}]}
+  subnet_b:
+    driver: bridge
+    ipam: {config: [{subnet: 172.29.0.0/16}]}
