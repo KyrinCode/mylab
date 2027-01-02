@@ -271,12 +271,16 @@ class FetchService:
         if outcome is ChallengeResult.FAILED:
             raise FetchError(ErrorCode.CHALLENGE_FAILED, "challenge not cleared")
         if outcome is ChallengeResult.PASSED:
-            nav = NavigationInfo(
-                final_url=await self.driver.current_url(page),  # type: ignore[arg-type]
-                status=nav.status,
-                headers=nav.headers,
-                content_type=nav.content_type,
-            )
+            latest = await self.driver.latest_navigation(page)  # type: ignore[arg-type]
+            if latest is None:
+                nav = NavigationInfo(
+                    final_url=await self.driver.current_url(page),  # type: ignore[arg-type]
+                    status=None,
+                    headers={},
+                    content_type=nav.content_type,
+                )
+            else:
+                nav = latest
         return nav
 
     async def _clear_challenge(

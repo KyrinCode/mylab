@@ -57,6 +57,7 @@ class BrowserDriver(Protocol):
     async def click_humanized(self, page: PageHandle, point: Point, *, profile: ClickProfile) -> None: ...
     async def current_url(self, page: PageHandle) -> str: ...
     async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None: ...
+    async def latest_navigation(self, page: PageHandle) -> NavigationInfo | None: ...
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]: ...
 
 
@@ -92,6 +93,8 @@ class FakeDriver:
         self.crash_next = False
         self._current_url = "about:blank"
         self._cookie_jar: list[dict[str, str]] = []
+        self._latest_nav: NavigationInfo | None = None
+        self.latest_nav_available = True
 
     async def launch(self, spec: LaunchSpec) -> BrowserHandle:
         if not spec.headed or not spec.no_viewport:
@@ -123,22 +126,26 @@ class FakeDriver:
             raise BrowserCrash("chrome died")
         self.gotos.append(url)
         self._current_url = self.final_url or url
-        return NavigationInfo(
+        nav = NavigationInfo(
             final_url=self._current_url,
             status=self.status,
             headers=dict(self.headers),
             content_type=self.content_type,
         )
+        self._latest_nav = nav
+        return nav
 
     async def reload(self, page: PageHandle, timeout_s: float) -> NavigationInfo:
         self._ensure_alive()
         self.reloads += 1
-        return NavigationInfo(
+        nav = NavigationInfo(
             final_url=self._current_url,
             status=self.status,
             headers=dict(self.headers),
             content_type=self.content_type,
         )
+        self._latest_nav = nav
+        return nav
 
     async def wait_for_selector(self, page: PageHandle, selector: str, timeout_s: float) -> None:
         if selector not in self.html:
@@ -161,12 +168,25 @@ class FakeDriver:
             self.headers.pop("cf-mitigated", None)
             if "Just a moment" in self.html or "_cf_chl_opt" in self.html:
                 self.html = "<html><body data-logged-in>cleared</body></html>"
+            if self.status in {403, 503}:
+                self.status = 200
+            self._latest_nav = NavigationInfo(
+                final_url=self._current_url,
+                status=self.status,
+                headers=dict(self.headers),
+                content_type=self.content_type,
+            )
 
     async def current_url(self, page: PageHandle) -> str:
         return self._current_url
 
     async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None:
         return None
+
+    async def latest_navigation(self, page: PageHandle) -> NavigationInfo | None:
+        if not self.latest_nav_available:
+            return None
+        return self._latest_nav
 
     async def cookies(self, handle: BrowserHandle) -> list[dict[str, str]]:
         return list(self._cookie_jar)
@@ -261,7 +281,27 @@ class PatchrightDriver:
     async def new_page(self, handle: BrowserHandle) -> PageHandle:
         self._ensure_alive(handle)
         page = await handle.raw["context"].new_page()
-        return PageHandle(page_id=str(id(page)), raw={"page": page, "handle": handle})
+        holder: dict[str, Any] = {"page": page, "handle": handle, "latest_nav": None}
+
+        def _on_response(response: Any) -> None:
+            try:
+                request = response.request
+                if request.resource_type != "document":
+                    return
+                if response.frame != page.main_frame:
+                    return
+                headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+                holder["latest_nav"] = NavigationInfo(
+                    final_url=response.url,
+                    status=response.status,
+                    headers=headers,
+                    content_type=headers.get("content-type", "text/html"),
+                )
+            except Exception:
+                return
+
+        page.on("response", _on_response)
+        return PageHandle(page_id=str(id(page)), raw=holder)
 
     async def close_page(self, page: PageHandle) -> None:
         raw_page = (page.raw or {}).get("page")
@@ -278,7 +318,9 @@ class PatchrightDriver:
             response = await raw.goto(url, timeout=timeout_s * 1000, wait_until="domcontentloaded")
         except Exception as exc:
             self._raise_driver_error(page, exc)
-        return self._nav(raw, response)
+        nav = self._nav(raw, response)
+        page.raw["latest_nav"] = nav
+        return nav
 
     async def reload(self, page: PageHandle, timeout_s: float) -> NavigationInfo:
         raw = self._page(page)
@@ -286,7 +328,9 @@ class PatchrightDriver:
             response = await raw.reload(timeout=timeout_s * 1000, wait_until="domcontentloaded")
         except Exception as exc:
             self._raise_driver_error(page, exc)
-        return self._nav(raw, response)
+        nav = self._nav(raw, response)
+        page.raw["latest_nav"] = nav
+        return nav
 
     async def wait_for_selector(self, page: PageHandle, selector: str, timeout_s: float) -> None:
         raw = self._page(page)
@@ -345,6 +389,18 @@ class PatchrightDriver:
 
     async def current_url(self, page: PageHandle) -> str:
         return self._page(page).url
+
+    async def latest_navigation(self, page: PageHandle) -> NavigationInfo | None:
+        latest = (page.raw or {}).get("latest_nav")
+        if latest is None:
+            return None
+        current = self._page(page).url
+        return NavigationInfo(
+            final_url=current,
+            status=latest.status,
+            headers=latest.headers,
+            content_type=latest.content_type,
+        )
 
     async def wait_ready(self, page: PageHandle, timeout_s: float = 15.0) -> None:
         raw = self._page(page)

@@ -75,6 +75,30 @@ def test_challenge_click_then_redetect(tmp_path: Path) -> None:
         resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
         assert resp.status_code == 200
         assert driver.clicks and driver.clicks[0].x == 40
+        assert resp.json()["result"]["target_status"] == 200
+
+
+def test_passed_challenge_reports_final_status(tmp_path: Path) -> None:
+    driver = FakeDriver(
+        html="<html><body data-logged-in>challenge</body></html>",
+        frames=[FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))],
+        status=403,
+        headers={"cf-mitigated": "challenge"},
+    )
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.status_code == 200
+        assert resp.json()["result"]["ok"] is True
+        assert resp.json()["result"]["target_status"] == 200
+
+    driver.latest_nav_available = False
+    driver.status = 403
+    driver.headers = {"cf-mitigated": "challenge"}
+    driver.frames_data = [FrameInfo(url="https://challenges.cloudflare.com/x", bbox=BBox(10, 20, 65, 40))]
+    driver.html = "<html><body data-logged-in>challenge</body></html>"
+    with _client(tmp_path, driver=driver) as client:
+        resp = client.post("/v1/fetch", json={"url": "https://sample.test/home", "session_id": "s1"}, headers=AUTH)
+        assert resp.json()["result"]["target_status"] is None
 
 
 def test_challenge_not_cleared_fails(tmp_path: Path) -> None:

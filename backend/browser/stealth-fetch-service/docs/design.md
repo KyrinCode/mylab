@@ -95,7 +95,7 @@ backend/browser/stealth-fetch-service/
 
 **FetchRequest**：`url`、`session_id`、`want_screenshot`、`timeout_s`、可选 `wait_for` / `wait_timeout_s`。不含密码、Cookie、UA、proxy。
 
-**FetchResult**：`ok`、`html`、`final_url`、`target_status`、`login_state`、`stats{attempts, challenge_seen, challenge_outcome, relogged}`，失败时的 `error_code` / `retryable`。非 HTML 为 `UNSUPPORTED_CONTENT`。正文超过 `max_body_bytes` 也报错。`target_status` 可空。
+**FetchResult**：`ok`、`html`、`final_url`、`target_status`、`login_state`、`stats{attempts, challenge_seen, challenge_outcome, relogged}`，失败时的 `error_code` / `retryable`。非 HTML 为 `UNSUPPORTED_CONTENT`。正文超过 `max_body_bytes` 也报错。`target_status` 可空。挑战通过后，它取最终主文档响应的状态；拿不到这次响应时记为 null，不沿用挑战页的 403。
 
 **Session**：SQLite 保存 `session_id`、`site_id`、`created_at`、`cooldown_until`、`consecutive_failures`、`last_success_at`、`state`。profile 路径由 `profile_root / session_id` 生成。
 
