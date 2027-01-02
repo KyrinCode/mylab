@@ -78,6 +78,7 @@ async def _login(session_id: str, config_path: str) -> None:
             headed=True,
             channel=cfg.channel,
             executable_path=cfg.executable_path,
+            chromium_sandbox=cfg.chromium_sandbox,
         )
     )
     page = await driver.new_page(handle)
@@ -114,6 +115,7 @@ async def run_selftest(config_path: str | None = None) -> int:
             headed=True,
             channel=cfg.channel or "chrome",
             executable_path=cfg.executable_path,
+            chromium_sandbox=cfg.chromium_sandbox,
         )
     )
     failed = False

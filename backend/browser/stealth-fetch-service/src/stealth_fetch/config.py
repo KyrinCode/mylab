@@ -30,6 +30,7 @@ class AppConfig:
     executable_path: str | None = None
     credentials_path: str | None = None
     sites_dir: str = "./sites"
+    chromium_sandbox: bool = True
 
     def validate(self) -> None:
         if self.host != "127.0.0.1":

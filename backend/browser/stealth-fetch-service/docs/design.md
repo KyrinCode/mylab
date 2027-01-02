@@ -89,7 +89,7 @@ backend/browser/stealth-fetch-service/
   tests/test_real_selftest.py  # 需 STEALTH_FETCH_REAL=1
 ```
 
-`create_app()` 默认装配 `PatchrightDriver`，并从 `sites_dir` 加载插件。测试注入 FakeDriver 和手工注册的插件。`PatchrightDriver.launch` 只调用 `launch_persistent_context`，参数限于 `channel`、`executable_path`、`headless=False`、`no_viewport=True`，以及可选 `proxy`。不设 viewport、UA 或额外 stealth 参数。崩溃靠 context `close` / browser `disconnected` 与 `is_alive` 判断。
+`create_app()` 默认装配 `PatchrightDriver`，并从 `sites_dir` 加载插件。测试注入 FakeDriver 和手工注册的插件。`PatchrightDriver.launch` 只调用 `launch_persistent_context`，参数限于 `channel`、`executable_path`、`headless=False`、`no_viewport=True`、`chromium_sandbox`，以及可选 `proxy`。不设 viewport、UA 或额外 stealth 参数。崩溃靠 context `close` / browser `disconnected` 与 `is_alive` 判断。
 
 ## 5. 关键数据模型
 
@@ -191,6 +191,7 @@ GET  /healthz
 - Scrapling 0.5.4 在同一台机器上，所有配置都没过上述两个 managed challenge。对照重跑时，Patchright 基线仍是 2/2。
 - CLI 带调试端口启动 Chrome，再经 CDP attach，即使驱动层换成 Patchright 也会失败。
 - 出现 `cf_clearance` 不等于挑战通过。Scrapling issue #661 显示 CF 会签发并拒绝 clearance；`cf_chl_rc_ni` 会递增。
+- Patchright 在未传 `chromium_sandbox=True` 时会加上 `--no-sandbox`。macOS 上的 Chrome 会显示 unsupported command-line flag 横幅。默认传入 `chromium_sandbox=True`；部分 Linux / Docker 环境可能需要关掉。
 
 ## 9. 已知限制与开放问题
 

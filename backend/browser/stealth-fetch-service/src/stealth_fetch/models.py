@@ -112,6 +112,7 @@ class LaunchSpec:
     channel: str = "chrome"
     executable_path: str | None = None
     no_viewport: bool = True
+    chromium_sandbox: bool = True
 
 
 @dataclass

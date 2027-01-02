@@ -219,6 +219,7 @@ class PatchrightDriver:
             "channel": spec.channel or "chrome",
             "headless": not spec.headed,
             "no_viewport": True,
+            "chromium_sandbox": spec.chromium_sandbox,
         }
         if spec.executable_path:
             kwargs["executable_path"] = spec.executable_path

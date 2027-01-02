@@ -68,6 +68,7 @@ class SessionManager:
         headed: bool = True,
         channel: str = "chrome",
         executable_path: str | None = None,
+        chromium_sandbox: bool = True,
     ) -> None:
         self.driver = driver
         self.profile_root = Path(profile_root).resolve()
@@ -78,6 +79,7 @@ class SessionManager:
         self.headed = headed
         self.channel = channel
         self.executable_path = executable_path
+        self.chromium_sandbox = chromium_sandbox
         self._warm: dict[str, WarmBrowser] = {}
         self._locks: dict[str, ProfileLock] = {}
         self.profile_root.mkdir(parents=True, exist_ok=True)
@@ -169,6 +171,7 @@ class SessionManager:
                     headed=self.headed,
                     channel=self.channel,
                     executable_path=self.executable_path,
+                    chromium_sandbox=self.chromium_sandbox,
                 )
             )
             warm = WarmBrowser(handle=handle)

@@ -88,15 +88,16 @@ channel: chrome
 executable_path: null
 credentials_path: null
 sites_dir: ./sites
+chromium_sandbox: true
 ```
 
-`host` 必须是 `127.0.0.1`。`headed` 必须为 true。凭据文件若使用，权限必须是 `0600`。
+`host` 必须是 `127.0.0.1`。`headed` 必须为 true。凭据文件若使用，权限必须是 `0600`。`chromium_sandbox` 默认 true，避免 Patchright 自动加上 `--no-sandbox`。部分 Linux / Docker 环境如果无法启用 sandbox，再设为 false。
 
 ## 部署
 
 **local（默认）**：macOS 本机 Google Chrome，窗口可见。默认路径已有 Chrome 时用 `channel="chrome"`，不必 `patchright install chrome`。不要最小化窗口。不需要 VNC。
 
-**docker**：容器内 Chrome + Xvfb。需要看屏幕时，由 entrypoint 启动 x11vnc，只绑 `127.0.0.1:5900`，必须设密码。macOS 用屏幕共享：Finder `⌘K`，`vnc://localhost:5900`。远程看屏幕走 SSH 隧道或 Tailscale。Linux 版 Chrome stable 只有 x86_64，Apple Silicon 上的 Docker 需要 amd64 模拟，待实测。
+**docker**：容器内 Chrome + Xvfb。需要看屏幕时，由 entrypoint 启动 x11vnc，只绑 `127.0.0.1:5900`，必须设密码。macOS 用屏幕共享：Finder `⌘K`，`vnc://localhost:5900`。远程看屏幕走 SSH 隧道或 Tailscale。Linux 版 Chrome stable 只有 x86_64，Apple Silicon 上的 Docker 需要 amd64 模拟，待实测。若容器里 Chrome sandbox 起不来，把 `chromium_sandbox` 设为 false。
 
 ## 用法
 

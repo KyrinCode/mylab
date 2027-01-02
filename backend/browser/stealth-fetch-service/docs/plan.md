@@ -26,6 +26,14 @@
 
 家宽住宅 IP。验证：已验证配置下的 CF 通过率；服务重启后 session / `cf_clearance` 仍可用；人工输入端到端；杀掉 Chrome 后的崩溃恢复。
 
+实测记录（所有者 Mac，日常网络）：
+
+- [x] `stealth-fetch-cli selftest`：scrapingcourse 与 nopecha 两个挑战页均为 4/4。
+- [x] 经服务访问时，同一 session 内复用了 `cf_clearance`。
+- [x] 服务重启后，会话从 SQLite 重新加载；两个挑战页都返回 200，没有再出现挑战。
+- [x] 人工输入：`needs_input` 后，另一个请求排队并返回 202；错误 `input_request_id` 返回 409；正确提交返回 200；作业成功且 `relogged=true`；重复提交返回 409；无 token 返回 401。
+- [x] 崩溃恢复：`kill -9` Chrome 后，下一次 fetch 重新拉起浏览器并成功，没有再出现挑战。
+
 ### 3. 一个真实站点插件
 
 端到端：登录、掉线检测、验证码交给人。站点由所有者选定。

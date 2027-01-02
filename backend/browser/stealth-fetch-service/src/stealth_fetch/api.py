@@ -82,6 +82,7 @@ def build_service(config: AppConfig | None = None) -> FetchService:
         headed=cfg.headed,
         channel=cfg.channel,
         executable_path=cfg.executable_path,
+        chromium_sandbox=cfg.chromium_sandbox,
     )
     return FetchService(
         driver=driver,
