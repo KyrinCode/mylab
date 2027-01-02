@@ -65,7 +65,7 @@ async def _login(session_id: str, config_path: str) -> None:
         lock.acquire()
     except Exception as exc:
         raise SystemExit(f"cannot lock profile; stop the service first: {exc}") from exc
-    plugins = load_plugins(cfg.sites_dir)
+    plugins = load_plugins(cfg.sites_dir, cfg.extra_sites_dirs)
     login_url = "about:blank"
     try:
         plugin = plugins.get(session.site_id)

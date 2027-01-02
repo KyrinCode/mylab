@@ -18,3 +18,4 @@ executable_path: null
 credentials_path: null
 sites_dir: ./sites
 chromium_sandbox: true
+extra_sites_dirs: []

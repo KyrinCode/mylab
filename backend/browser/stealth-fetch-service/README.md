@@ -89,6 +89,7 @@ executable_path: null
 credentials_path: null
 sites_dir: ./sites
 chromium_sandbox: true
+extra_sites_dirs: []
 ```
 
 `host` 必须是 `127.0.0.1`。`headed` 必须为 true。凭据文件若使用，权限必须是 `0600`。`chromium_sandbox` 默认 true，避免 Patchright 自动加上 `--no-sandbox`。部分 Linux / Docker 环境如果无法启用 sandbox，再设为 false。
@@ -123,6 +124,7 @@ CLI：
 1. 复制 `sites/_template.py`，填写 `site_id`、`allowed_domains`、`min_interval_s`、`public_paths`。
 2. 实现 `passive_logged_in`（返回 `LoginState`）与 `login`。需要人时调用 `ctx.ask_human`。
 3. 放到 `sites/`。服务启动时自动加载，跳过 `_` 开头的文件。`site_id` 必须唯一。可选属性 `login_url` 供 CLI `login` 使用。
+4. 不想进入 git 历史的真实站点插件，放到 `sites/private/`，或在 `extra_sites_dirs` 里加本地目录。这两个位置同样跳过 `_` 开头的文件。`sites/private/` 已被忽略，不要提交。
 
 爬虫应用：
 

@@ -89,7 +89,7 @@ backend/browser/stealth-fetch-service/
   tests/test_real_selftest.py  # 需 STEALTH_FETCH_REAL=1
 ```
 
-`create_app()` 默认装配 `PatchrightDriver`，并从 `sites_dir` 加载插件。测试注入 FakeDriver 和手工注册的插件。`PatchrightDriver.launch` 只调用 `launch_persistent_context`，参数限于 `channel`、`executable_path`、`headless=False`、`no_viewport=True`、`chromium_sandbox`，以及可选 `proxy`。不设 viewport、UA 或额外 stealth 参数。崩溃靠 context `close` / browser `disconnected` 与 `is_alive` 判断。
+`create_app()` 默认装配 `PatchrightDriver`，并从 `sites_dir`、`sites_dir/private` 以及 `extra_sites_dirs` 加载插件。测试注入 FakeDriver 和手工注册的插件。`PatchrightDriver.launch` 只调用 `launch_persistent_context`，参数限于 `channel`、`executable_path`、`headless=False`、`no_viewport=True`、`chromium_sandbox`，以及可选 `proxy`。不设 viewport、UA 或额外 stealth 参数。崩溃靠 context `close` / browser `disconnected` 与 `is_alive` 判断。
 
 ## 5. 关键数据模型
 

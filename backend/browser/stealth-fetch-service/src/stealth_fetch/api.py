@@ -87,7 +87,7 @@ def build_service(config: AppConfig | None = None) -> FetchService:
     return FetchService(
         driver=driver,
         sessions=sessions,
-        plugins=load_plugins(cfg.sites_dir),
+        plugins=load_plugins(cfg.sites_dir, cfg.extra_sites_dirs),
         credentials=LocalCredentialStore(cfg.credentials_path),
         sync_wait_s=cfg.sync_wait_s,
         human_input_timeout_s=cfg.human_input_timeout_s,

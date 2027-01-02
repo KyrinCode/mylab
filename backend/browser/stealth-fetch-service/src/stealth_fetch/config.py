@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,7 @@ class AppConfig:
     credentials_path: str | None = None
     sites_dir: str = "./sites"
     chromium_sandbox: bool = True
+    extra_sites_dirs: list[str] = field(default_factory=list)
 
     def validate(self) -> None:
         if self.host != "127.0.0.1":

@@ -217,6 +217,20 @@ def test_load_plugins_skips_private_and_rejects_duplicates(tmp_path: Path) -> No
         load_plugins(str(tmp_path))
 
 
+def test_load_plugins_reads_private_dir(tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "_skip.py").write_text("class Skip:\n    site_id = 'skip'\n    allowed_domains = ('x.test',)\n    def passive_logged_in(self, **kwargs):\n        return None\n", encoding="utf-8")
+    (private / "local.py").write_text(
+        "class Local:\n    site_id = 'local'\n    allowed_domains = ('local.test',)\n    min_interval_s = 0\n    public_paths = ()\n    def passive_logged_in(self, **kwargs):\n        return None\n",
+        encoding="utf-8",
+    )
+    registry = load_plugins(str(tmp_path))
+    assert registry.get("local").site_id == "local"
+    with pytest.raises(FetchError):
+        registry.get("skip")
+
+
 def test_click_loop_redetects_until_clear() -> None:
     driver = FakeDriver(
         html="<html><body>_cf_chl_opt</body></html>",

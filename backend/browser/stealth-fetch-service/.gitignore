@@ -19,3 +19,6 @@ traces/
 .env.*
 !.env.example
 config.local.yaml
+
+# 不入库的本地站点插件
+sites/private/
